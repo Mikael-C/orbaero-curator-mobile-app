@@ -7,7 +7,11 @@ import { api, type ClientLinkState } from "@/lib/api";
 import { webLink } from "@/lib/config";
 import { CANCEL_REASONS, dayShort, dayText, joinName, money, nameOk, type NameParts } from "@/lib/format";
 import { PAX_FIELDS, legInfo, missingOf, whenLabel, type LegPerson, type LegRow } from "@/lib/legPassengers";
-import { Actions, Button, Card, Checkbox, DateField, Field, LinkText, Mu, Notice, Pill, Row, Select, Sheet, T, confirm, toast } from "./ui";
+import { Actions, Avatar, Button, Card, Checkbox, Chip, DateField, Field, GradientButton, Label, LinkText, Mu, Notice, Pill, PillButton, Row, Select, Sheet, StatusChip, Switch, T, confirm, toast } from "./ui";
+import { takePhoto, type PickedFile } from "@/lib/files";
+import { F } from "@/theme/typography";
+import { useTheme } from "@/theme/ThemeProvider";
+import { LinearGradient } from "expo-linear-gradient";
 import { NationalityField } from "./fields";
 import { C } from "./theme";
 
@@ -20,20 +24,37 @@ export function LegPassengersPanel({
   people: initial,
   canEdit,
   isCancelled = false,
-  onSave
+  onSave,
+  onScan
 }: {
   legs: LegRow[];
   people: LegPerson[];
   canEdit: boolean;
   isCancelled?: boolean;
   onSave: (people: LegPerson[], what: string) => Promise<void>;
+  /** Sends a passport photo for the person (or a new passenger when null); the desk verifies it. */
+  onScan?: (personKey: string | null, photo: PickedFile) => Promise<void>;
 }) {
   const [people, setPeople] = useState<LegPerson[]>(initial);
   const [open, setOpen] = useState<string | null>(null);
   const [newName, setNewName] = useState<NameParts>({ first: "", middle: "", last: "" });
   const [saving, setSaving] = useState(false);
   const [addError, setAddError] = useState("");
+  const [adding, setAdding] = useState(false);
   useEffect(() => setPeople(initial), [initial]);
+  const scan = async (personKey: string | null) => {
+    if (!onScan) return;
+    try {
+      const photo = await takePhoto({ maxBytes: 5 * 1024 * 1024, name: "passport" });
+      if (!photo) return;
+      setSaving(true);
+      await onScan(personKey, photo);
+    } catch (err: any) {
+      toast(err?.message || "The passport photo could not be sent.", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
   const infos = useMemo(() => legs.map((_, i) => legInfo(legs, people, i)), [legs, people]);
 
   const commit = async (next: LegPerson[], what: string) => {
@@ -83,127 +104,117 @@ export function LegPassengersPanel({
   const editing = people.find((p) => p.key === open) || null;
   const unnamed = infos.map((x) => x.unnamed);
 
+  const nextNumber = people.length + 1;
+  const sevColor = (sev: string) => (sev === "bad" ? C.red : sev === "warn" ? C.amber : C.mute);
+  const legsOf = (pp: LegPerson) => legs.map((_, i) => (pp.legs[i] ? `L${i + 1}` : "")).filter(Boolean).join(" · ") || "No leg";
+  const worst = (pp: LegPerson) => {
+    const sevs = legs.map((_, i) => (pp.legs[i] ? infos[i].sev : "ok"));
+    return sevs.includes("bad") ? "bad" : sevs.includes("warn") ? "warn" : "ok";
+  };
+
   return (
-    <View>
-      <Card title="Legs">
-        {legs.map((l, i) => {
-          const x = infos[i];
-          return (
-            <Row
-              key={l.index}
-              first={i === 0}
-              align="flex-start"
-              label={
-                <View style={{ flexDirection: "row", gap: 8 }}>
-                  <View style={{ width: 9, height: 9, borderRadius: 5, marginTop: 6, backgroundColor: isCancelled ? "#aab1b8" : dot(x.sev) }} />
-                  <View style={{ flex: 1 }}>
-                    <T bold>
-                      {i + 1} · {l.from} → {l.to}
-                    </T>
-                    <Mu>{[dayShort(l.date), l.departs, isCancelled ? "" : whenLabel(x.hoursToGo)].filter(Boolean).join(" · ")}</Mu>
-                    <Mu>
-                      {l.pax} pax · {x.named} named{l.pets ? ` · ${l.pets} pet${l.pets === 1 ? "" : "s"}` : ""}
-                      {l.weapons ? ` · ${l.weapons} weapon` : ""}
-                    </Mu>
-                    {!isCancelled && x.sev !== "flown" && x.issues.length ? <Text style={{ color: x.sev === "bad" ? C.red : C.amber, fontSize: 13 }}>{x.issues.join(" · ")}</Text> : null}
-                  </View>
-                </View>
-              }
-              value={
-                isCancelled ? <Pill tone="gr">Cancelled</Pill> : x.sev === "ok" ? <Pill tone="ok">Ready</Pill> : x.sev === "flown" ? <Pill tone="gr">Flown</Pill> : <Pill tone={x.sev === "bad" ? "bad" : "warn"}>Blocked</Pill>
-              }
-            />
-          );
-        })}
-        <Mu style={{ marginTop: 6 }}>Amber: something is missing and the leg is more than 48 h away. Red: missing within 48 h, or more people ticked than booked.</Mu>
-      </Card>
-
-      <Card title="Who flies which leg">
-        {people.length === 0 ? <Mu>No passengers named yet.</Mu> : null}
-        {people.map((p, pi) => {
-          const m = missingOf(p);
-          return (
-            <View key={p.key} style={{ borderTopWidth: pi === 0 ? 0 : 1, borderTopColor: C.line, paddingVertical: 10 }}>
-              <Pressable onPress={() => canEdit && setOpen(p.key)} disabled={!canEdit}>
-                <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
-                  <T bold style={{ flex: 1 }}>
-                    {p.name || "No name"}
-                  </T>
-                  {canEdit ? <LinkText onPress={() => setOpen(p.key)}>Details</LinkText> : null}
-                </View>
-                {isCancelled ? null : m.length ? <Text style={{ color: C.red, fontSize: 13 }}>Missing: {m.join(", ")}</Text> : <Mu>complete</Mu>}
-              </Pressable>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, marginTop: 6 }}>
-                {legs.map((l, i) => (
-                  <Pressable
-                    key={l.index}
-                    disabled={!canEdit || saving}
-                    onPress={() => toggle(p.key, i)}
-                    style={{
-                      borderWidth: 1,
-                      borderColor: p.legs[i] ? C.nav : C.line,
-                      backgroundColor: p.legs[i] ? C.nav : C.white,
-                      borderRadius: 8,
-                      paddingVertical: 6,
-                      paddingHorizontal: 10,
-                      opacity: !canEdit || saving ? 0.6 : 1
-                    }}
-                  >
-                    <Text style={{ color: p.legs[i] ? C.white : C.ink, fontSize: 13 }}>
-                      {p.legs[i] ? "✓ " : ""}L{i + 1} {l.from}→{l.to}
-                    </Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
+    <View style={{ gap: 10 }}>
+      {people.length === 0 ? <Mu>No passengers named yet.</Mu> : null}
+      {people.map((pp) => {
+        const m = missingOf(pp);
+        return (
+          <Pressable
+            key={pp.key}
+            onPress={() => canEdit && setOpen(pp.key)}
+            disabled={!canEdit}
+            accessibilityRole="button"
+            accessibilityLabel={`${pp.name || "Passenger"}. ${m.length ? `Missing ${m.join(", ")}` : "Details complete"}. Flies ${legsOf(pp)}`}
+            style={({ pressed }) => [{ flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderRadius: 20, backgroundColor: C.card }, pressed && { opacity: 0.8 }]}
+          >
+            <Avatar name={pp.name || "?"} size={40} tone="sky" />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <T bold numberOfLines={1}>
+                {pp.name || "No name"}
+              </T>
+              {isCancelled ? null : m.length ? (
+                <Text style={{ color: sevColor(worst(pp)), fontSize: 12, marginTop: 2, fontFamily: F.body500 }} numberOfLines={2}>
+                  {m.join(", ")}
+                </Text>
+              ) : (
+                <Text style={{ color: C.green, fontSize: 12, marginTop: 2, fontFamily: F.body600 }}>Details complete</Text>
+              )}
             </View>
+            <Text style={{ fontFamily: F.body500, fontSize: 11, color: C.mute }}>{legsOf(pp)}</Text>
+          </Pressable>
+        );
+      })}
+      {unnamed.some(Boolean) && canEdit ? (
+        <Pressable
+          onPress={() => setAdding(true)}
+          accessibilityRole="button"
+          style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 14, minHeight: 68, borderRadius: 20, borderWidth: 1.5, borderStyle: "dashed", borderColor: C.gold }}
+        >
+          <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: C.goldTint, alignItems: "center", justifyContent: "center" }}>
+            <Text style={{ color: C.gold, fontSize: 20, fontFamily: F.body600 }}>+</Text>
+          </View>
+          <Text style={{ flex: 1, fontFamily: F.body600, fontSize: 14, color: C.ink }}>Name passenger {nextNumber}</Text>
+          {onScan ? <PillButton title="Scan passport" tone="sky" onPress={() => scan(null)} /> : null}
+        </Pressable>
+      ) : canEdit ? (
+        <Button title="Add a passenger" variant="outline" icon="plus" onPress={() => setAdding(true)} />
+      ) : null}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        {legs.map((l, i) => {
+          const t = people.filter((pp) => pp.legs[i]).length;
+          return (
+            <StatusChip key={l.index} kind={t > l.pax ? "danger" : t < l.pax ? (infos[i].sev === "bad" ? "danger" : "action") : "done"}>
+              {`L${i + 1} ${t} of ${l.pax} named`}
+            </StatusChip>
           );
         })}
-        {unnamed.some(Boolean) ? (
-          <Row label={<Mu>Not named yet</Mu>} value={<Text style={{ color: C.red, fontSize: 13 }}>{unnamed.map((v, i) => (v ? `L${i + 1}: ${v}` : "")).filter(Boolean).join(" · ")}</Text>} />
-        ) : null}
-        <Row
-          label={<Mu>Ticked / booked</Mu>}
-          value={
-            <Text style={{ fontSize: 13 }}>
-              {legs.map((l, i) => {
-                const t = people.filter((p) => p.legs[i]).length;
-                return (
-                  <Text key={l.index} style={{ color: t > l.pax ? C.red : t < l.pax ? C.amber : C.mute }}>
-                    {i ? "  " : ""}L{i + 1} {t}/{l.pax}
-                  </Text>
-                );
-              })}
-            </Text>
-          }
-        />
-        {canEdit ? (
-          <View style={{ marginTop: 8 }}>
-            <Field label="First name" value={newName.first} onChangeText={(v) => (setNewName((n) => ({ ...n, first: v })), setAddError(""))} autoCapitalize="words" />
-            <Field label="Middle name (optional)" value={newName.middle} onChangeText={(v) => setNewName((n) => ({ ...n, middle: v }))} autoCapitalize="words" />
-            <Field label="Last name" value={newName.last} onChangeText={(v) => (setNewName((n) => ({ ...n, last: v })), setAddError(""))} autoCapitalize="words" />
-            <Button title="Add passenger" onPress={add} disabled={!nameOk(newName) || saving} />
-            <Mu style={{ marginTop: 6 }}>
-              {addError ? <Text style={{ color: C.red }}>{addError}</Text> : saving ? "Saving…" : "Names and ticks are logged; no new version. Seat counts change in a revision."}
-            </Mu>
-          </View>
-        ) : null}
-      </Card>
+      </View>
+      <Mu>{saving ? "Saving…" : "Names and ticks are logged without a new version. Seat counts change in a revision. Details are due 48 h before each leg."}</Mu>
 
-      <PassengerDetailsSheet person={editing} saving={saving} onClose={() => setOpen(null)} onSave={(field, value) => editing && setField(editing.key, field, value)} />
+      <Sheet
+        visible={adding}
+        title={`Name passenger ${nextNumber}`}
+        onClose={() => setAdding(false)}
+        footer={<GradientButton title={saving ? "Saving…" : "Add passenger"} onPress={() => (add(), setAdding(false))} disabled={!nameOk(newName) || saving} />}
+      >
+        {onScan ? <Button title="Scan passport with the camera" icon="camera" variant="outline" onPress={() => (setAdding(false), scan(null))} full style={{ marginBottom: 14 }} /> : null}
+        <Field label="First name" value={newName.first} onChangeText={(v) => (setNewName((n) => ({ ...n, first: v })), setAddError(""))} autoCapitalize="words" />
+        <Field label="Middle name (optional)" value={newName.middle} onChangeText={(v) => setNewName((n) => ({ ...n, middle: v }))} autoCapitalize="words" />
+        <Field label="Last name" value={newName.last} onChangeText={(v) => (setNewName((n) => ({ ...n, last: v })), setAddError(""))} autoCapitalize="words" />
+        {addError ? <Text style={{ color: C.red, fontFamily: F.body500 }}>{addError}</Text> : <Mu>The passenger is ticked on every leg that still has an unnamed seat; change the legs in their details.</Mu>}
+      </Sheet>
+
+      <PassengerDetailsSheet
+        person={editing}
+        legs={legs}
+        saving={saving}
+        canEdit={canEdit}
+        onClose={() => setOpen(null)}
+        onToggleLeg={(li) => editing && toggle(editing.key, li)}
+        onScan={onScan ? () => editing && scan(editing.key) : undefined}
+        onSave={(field, value) => editing && setField(editing.key, field, value)}
+      />
     </View>
   );
 }
 
 function PassengerDetailsSheet({
   person,
+  legs,
   saving,
+  canEdit,
   onClose,
-  onSave
+  onSave,
+  onToggleLeg,
+  onScan
 }: {
   person: LegPerson | null;
+  legs: LegRow[];
   saving: boolean;
+  canEdit: boolean;
   onClose: () => void;
   onSave: (field: keyof LegPerson, value: string) => void;
+  onToggleLeg: (li: number) => void;
+  onScan?: () => void;
 }) {
   const [draft, setDraft] = useState<Record<string, string>>({});
   useEffect(() => setDraft({}), [person?.key]);
@@ -217,6 +228,13 @@ function PassengerDetailsSheet({
   };
   return (
     <Sheet visible title={person.name || "Passenger"} onClose={onClose}>
+      {onScan ? <Button title="Scan passport with the camera" icon="camera" variant="outline" onPress={onScan} full style={{ marginBottom: 14 }} /> : null}
+      <Label>Flies on</Label>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 14 }}>
+        {legs.map((l, i) => (
+          <Chip key={l.index} label={`${person.legs[i] ? "✓ " : ""}L${i + 1} ${l.from}→${l.to}`} on={Boolean(person.legs[i])} onPress={() => canEdit && !saving && onToggleLeg(i)} />
+        ))}
+      </View>
       <Field label="Full name" value={val("name")} onChangeText={(v) => setDraft({ ...draft, name: v })} onBlur={() => blur("name")} error={!val("name")} />
       <DateField label="Date of birth" value={String(person.dob || "")} onChange={(v) => onSave("dob", v)} error={!person.dob} placeholder="Choose the date" />
       <NationalityField value={String(person.nationality || "")} onChange={(v) => onSave("nationality", v)} error={!person.nationality} />
@@ -229,7 +247,8 @@ function PassengerDetailsSheet({
 
 /* ───────────── client trip page ───────────── */
 
-export function ClientTripPageCard({ tripId, initial }: { tripId: string; initial: ClientLinkState | null }) {
+export function ClientTripPageCard({ tripId, initial, onShare }: { tripId: string; initial: ClientLinkState | null; onShare?: (url: string) => void }) {
+  const { p } = useTheme();
   const [link, setLink] = useState<ClientLinkState | null>(initial);
   const [showPrices, setShowPrices] = useState(Boolean(initial?.showPrices));
   const [busy, setBusy] = useState(false);
@@ -244,71 +263,66 @@ export function ClientTripPageCard({ tripId, initial }: { tripId: string; initia
     try {
       const res = await api.curator.shareClientLink(tripId, showPrices);
       if (res?.data?.state) setLink(res.data);
-      toast(res?.data?.emailed ? "Trip page sent to your client by email." : "Trip page authorised. Copy the link and send it to your client.");
+      toast(res?.data?.emailed ? "Folio sent to your client by email." : "Folio authorised. Send the link to your client.");
+      if (res?.data?.url && !res?.data?.emailed) onShare?.(res.data.url);
     } catch (err: any) {
-      toast(err?.message || "The trip page could not be shared.", "error");
+      toast(err?.message || "The Folio could not be shared.", "error");
     } finally {
       setBusy(false);
     }
   };
   const revoke = async () => {
-    if (!(await confirm("Revoke the client trip page? The link stops working at once.", { title: "Revoke link", ok: "Revoke", danger: true }))) return;
+    if (!(await confirm("Withdraw the Folio? The link stops working at once.", { title: "Withdraw Folio", ok: "Withdraw", danger: true }))) return;
     setBusy(true);
     try {
       const res = await api.curator.revokeClientLink(tripId);
       if (res?.data?.state) setLink(res.data);
-      toast("Client trip page revoked.");
+      toast("Folio withdrawn.");
     } catch (err: any) {
-      toast(err?.message || "The link could not be revoked.", "error");
+      toast(err?.message || "The link could not be withdrawn.", "error");
     } finally {
       setBusy(false);
     }
   };
   const copy = async () => {
     await Clipboard.setStringAsync(link.url);
-    toast("Link copied.");
+    toast("Folio link copied.");
   };
-  const host = link.url ? link.url.replace(/^https?:\/\//, "") : "";
   const preview = webLink(`/t/${encodeURIComponent(tripId)}?preview=curator&prices=${showPrices ? 1 : 0}`);
+  const stateLabel = shared ? "Shared" : link.state === "revoked" ? "Withdrawn" : link.state === "expired" ? "Expired" : "Not shared";
   return (
-    <Card
-      title="Client trip page"
-      right={shared ? <Pill tone="ok">Shared</Pill> : link.state === "revoked" ? <Pill tone="bad">Revoked</Pill> : <Pill tone="gr">{link.state === "expired" ? "Expired" : "Not shared"}</Pill>}
-    >
-      <Mu numberOfLines={1}>{host || "Link made when you authorise it"} · opens in any browser, no login</Mu>
-      <Row
-        label="Curator authorisation"
-        value={
-          shared ? (
-            <View style={{ alignItems: "flex-end" }}>
-              <Mu>
-                Authorised by {link.authorisedBy || "you"}
-                {link.authorisedAt ? ` · ${dayText(link.authorisedAt)}` : ""}
-              </Mu>
-              <LinkText onPress={copy}>Copy link</LinkText>
-            </View>
-          ) : link.state === "expired" ? (
-            <Mu>Expired 7 days after the last flight</Mu>
-          ) : (
-            <Button title={busy ? "Sending…" : "Authorise and send"} variant="primary" small disabled={busy} onPress={share} />
-          )
-        }
-      />
-      <Row
-        label="Show prices and payment status"
-        value={
-          <View style={{ alignItems: "flex-end" }}>
-            <LinkText onPress={() => !busy && setShowPrices(!showPrices)}>{showPrices ? "Shown · hide" : "Hidden · show"}</LinkText>
-            {shared && showPrices !== link.showPrices ? <Button title="Update" small disabled={busy} onPress={share} style={{ marginTop: 6 }} /> : null}
+    <LinearGradient colors={[p.heroFrom, p.surface]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ borderRadius: 22, padding: 16, gap: 12, borderWidth: 1, borderColor: p.border }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+        <Text style={{ fontFamily: F.sora600, fontSize: 15, color: p.text }}>Your OrbAero Folio</Text>
+        <Text style={{ fontFamily: F.body600, fontSize: 11, color: shared ? p.green : p.textMuted }}>{stateLabel}</Text>
+      </View>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 44, gap: 10 }}>
+        <Text style={{ fontFamily: F.body500, fontSize: 13, color: p.text, flex: 1 }}>Show prices and payment status</Text>
+        <Switch value={showPrices} onChange={setShowPrices} label="Show prices and payment status" disabled={busy || link.state === "expired"} />
+      </View>
+      {shared ? (
+        <>
+          <Text style={{ fontFamily: F.body500, fontSize: 12, color: p.textMuted }}>
+            Authorised by {link.authorisedBy || "you"}
+            {link.authorisedAt ? ` · ${dayText(link.authorisedAt)}` : ""} · expires {link.expiresAt ? dayText(link.expiresAt) : "after the trip"}
+          </Text>
+          {showPrices !== link.showPrices ? <GradientButton title={busy ? "Updating…" : "Update the Folio"} compact onPress={share} disabled={busy} busy={busy} /> : null}
+          <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+            {onShare ? <PillButton title="Send to client" icon="share" onPress={() => onShare(link.url)} /> : null}
+            <PillButton title="Copy link" tone="muted" onPress={copy} />
+            {preview ? <PillButton title="Preview" tone="muted" onPress={() => WebBrowser.openBrowserAsync(preview)} /> : null}
+            <PillButton title="Withdraw" tone="danger" onPress={revoke} disabled={busy} />
           </View>
-        }
-      />
-      <Row label="Link expires" value={link.expiresAt ? dayText(link.expiresAt) : "7 days after the last flight"} />
-      <Actions style={{ justifyContent: "flex-end", marginTop: 8 }}>
-        {shared ? <Button title="Revoke" variant="danger" small disabled={busy} onPress={revoke} /> : null}
-        {preview ? <Button title="Preview client view" small onPress={() => WebBrowser.openBrowserAsync(preview)} /> : null}
-      </Actions>
-    </Card>
+        </>
+      ) : link.state === "expired" ? (
+        <Text style={{ fontFamily: F.body500, fontSize: 12, color: p.textMuted }}>The Folio ended with the trip.</Text>
+      ) : (
+        <>
+          <GradientButton title={busy ? "Sending…" : "Authorise and send to client"} compact onPress={share} disabled={busy} busy={busy} />
+          {preview ? <PillButton title="Preview what the client sees" tone="muted" onPress={() => WebBrowser.openBrowserAsync(preview)} style={{ alignSelf: "flex-start" }} /> : null}
+        </>
+      )}
+    </LinearGradient>
   );
 }
 
@@ -319,13 +333,15 @@ export function CancelTripCard({
   tripRef,
   request,
   onClose,
-  onDone
+  onDone,
+  bare
 }: {
   bookingId: string;
   tripRef: string;
   request: { status: string; reason: string; note: string; at: string; answer?: string } | null;
   onClose: () => void;
   onDone: () => void;
+  bare?: boolean;
 }) {
   const [p, setP] = useState<any>(null);
   const [reason, setReason] = useState("");
@@ -354,8 +370,8 @@ export function CancelTripCard({
       setBusy(false);
     }
   };
-  return (
-    <Card title={`Cancel ${tripRef}`} right={<LinkText onPress={onClose}>Close</LinkText>}>
+  const content = (
+    <>
       {pending && request ? (
         <Mu>
           Requested on {dayText(request.at)} · {request.reason}
@@ -372,15 +388,16 @@ export function CancelTripCard({
           {request?.status === "declined" ? <Mu>Your last request was not taken{request.answer ? `: ${request.answer}` : "."}</Mu> : null}
           <Select label="Reason" value={reason} onChange={setReason} placeholder="Choose the reason" options={CANCEL_REASONS.map((r) => ({ label: r, value: r }))} />
           <Field label="Note for the desk (optional)" value={note} onChangeText={setNote} multiline rows={3} />
-          <Actions style={{ justifyContent: "flex-end" }}>
-            <Button title="Back" onPress={onClose} />
-            <Button title={busy ? "Sending…" : "Ask the desk to cancel"} variant="primary" disabled={busy || !reason} onPress={send} />
-          </Actions>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Button title="Back" variant="outline" onPress={onClose} style={{ flex: 1 }} />
+            <Button title={busy ? "Sending…" : "Ask the desk to cancel"} variant="danger" disabled={busy || !reason} onPress={send} style={{ flex: 2 }} />
+          </View>
         </View>
       )}
       {msg ? <Notice tone={msg.tone === "ok" ? "ok" : "bad"} style={{ marginTop: 10 }}>{msg.text}</Notice> : null}
-    </Card>
+    </>
   );
+  return bare ? content : <Card title={`Cancel ${tripRef}`} right={<PillButton title="Close" tone="muted" onPress={onClose} />}>{content}</Card>;
 }
 
 export { Checkbox };

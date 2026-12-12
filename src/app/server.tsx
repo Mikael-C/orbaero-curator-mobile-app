@@ -1,13 +1,15 @@
+import { useTheme } from "@/theme/ThemeProvider";
 import React, { useState } from "react";
 import { leaveServer } from "@/lib/nav";
 import { getApiUrl, getWebUrl, normalizeApiUrl, saveConfig } from "@/lib/config";
 import { Button, Card, Field, Mu, Notice, Screen, toast } from "@/components/ui";
 
 /**
- * Where the app finds the Orbelo backend and the web portal. Usually set once in .env
+ * Where the app finds the OrbAero backend and the web portal. Usually set once in .env
  * (EXPO_PUBLIC_API_URL, EXPO_PUBLIC_WEB_URL); this screen changes it on this phone.
  */
 export default function ServerSettings() {
+  useTheme();
   const [apiUrl, setApiUrl] = useState(getApiUrl());
   const [webUrl, setWebUrl] = useState(getWebUrl());
   const [busy, setBusy] = useState(false);
@@ -45,7 +47,7 @@ export default function ServerSettings() {
           onChangeText={setApiUrl}
           autoCapitalize="none"
           keyboardType="url"
-          placeholder="https://orbelo-backend.onrender.com"
+          placeholder="https://orbaero-backend.onrender.com"
           hint="The same address the web portal uses (NEXT_PUBLIC_API_URL). /api is added if missing."
         />
         <Field
@@ -54,7 +56,7 @@ export default function ServerSettings() {
           onChangeText={setWebUrl}
           autoCapitalize="none"
           keyboardType="url"
-          placeholder="https://portal.orbelo.com"
+          placeholder="https://portal.orbaero.com"
           hint="Used for client signing links, client trip pages, card payments, documents and the full airport list."
         />
         {result ? <Notice tone={result.tone}>{result.text}</Notice> : null}

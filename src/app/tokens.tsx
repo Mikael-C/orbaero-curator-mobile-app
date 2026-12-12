@@ -1,3 +1,4 @@
+import { useTheme } from "@/theme/ThemeProvider";
 import React, { useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
 import * as WebBrowser from "expo-web-browser";
@@ -35,6 +36,7 @@ const PAGE = 10;
 
 /** Tokens (web: AgentTokensView): balance, allowance, movements and buying tokens. */
 export default function Tokens() {
+  useTheme();
   const { data, error, loading, reload, refreshing, onRefresh } = useLoad<TokenData>(() => api.curator.tokens(), []);
   const [selected, setSelected] = useState<number | null>(null);
   const [page, setPage] = useState(1);
@@ -103,7 +105,7 @@ export default function Tokens() {
       <Sub>1 token per leg of a quote request. Once the contract is signed, no more tokens for that trip.</Sub>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
         <Kpi label="Balance" value={data.balance} gold sub={`Monthly ${data.buckets.monthly} · free ${data.buckets.free} · paid ${data.buckets.paid}`} />
-        <Kpi label="Monthly allowance" value={data.monthlyAllowance} sub={`${data.tier} tier · ${data.monthlyLeft} left · expire ${data.monthlyExpires}`} />
+        <Kpi label="Monthly allowance" value={data.monthlyAllowance} sub={`${data.monthlyLeft} left · expire ${data.monthlyExpires}`} />
         <Kpi label="Earned this year" value={data.earnedThisYear} sub="+1 per completed booking" />
         <Kpi label="Returned" value={data.returned} sub={data.returnedReasons.length ? data.returnedReasons.join(" · ") : "no aircraft · operational cancellation"} />
       </View>

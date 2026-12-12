@@ -1,25 +1,69 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View, type ScrollViewInstance } from "react-native";
+import { BackHandler, KeyboardAvoidingView, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions, type ScrollViewInstance } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
-import { api } from "@/lib/api";
-import { emit } from "@/lib/events";
-import { CURATOR_RATE_CAP, dayShort, todayIso } from "@/lib/format";
-import { Button, Card, Checkbox, DateField, Field, H2, Label, LinkText, Mu, Notice, Segmented, Select, T, TimeField, toast } from "@/components/ui";
-import { AirportField } from "@/components/fields";
-import { AddClientSheet, type CuratorClient } from "@/components/clients";
-import { C } from "@/components/theme";
-import { useAuth } from "@/lib/auth";
+import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { api, ApiError } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { emit } from "@/lib/events";
+import { backendEstimate, type OptionEstimate } from "@/lib/estimate";
+import { CURATOR_RATE_CAP, dayShort, money, plural, todayIso } from "@/lib/format";
+import { clearDraft, loadDraft, queueRequest, saveDraft } from "@/lib/outbox";
+import { cityName } from "@/lib/places";
+import { useTheme } from "@/theme/ThemeProvider";
+import { alpha } from "@/theme/tokens";
+import { F, type as TY } from "@/theme/typography";
+import { AddClientSheet, type CuratorClient } from "@/components/clients";
+import { Icon } from "@/components/icons";
+import { Rise, RouteArc, useMotion } from "@/components/motion";
+import { AirportSearchSheet } from "@/components/sheets";
+import {
+  Button,
+  Chip,
+  ChipRow,
+  DateField,
+  ErrorBanner,
+  Field,
+  GradientButton,
+  IconButton,
+  Label,
+  Mu,
+  PillButton,
+  ProgressSteps,
+  SearchInput,
+  SegmentedControl,
+  Select,
+  Sheet,
+  Skeleton,
+  Stepper,
+  TimeField,
+  confirm,
+  initialsOf,
+  toast
+} from "@/components/ui";
 
-const STEPS = ["Client", "Route, passengers and dates", "Aircraft and options", "Luggage, pets and weapons", "Services", "Mark-up and send"];
-const CATEGORIES = ["Light", "Midsize", "Super midsize", "Heavy", "Ultra long range"];
-const CATEGORY_FROM_KEY: Record<string, string> = { light: "Light", midsize: "Midsize", "super-midsize": "Super midsize", large: "Heavy", "ultra-long-range": "Ultra long range" };
-const VEHICLES = ["Sedan", "SUV", "Van", "Luxury"];
-const FLEX = ["Fixed", "± 1 hour", "± 2 hours", "± 3 hours", "Same day"];
-const SPECIES = ["Dog", "Cat", "Bird", "Other"];
-const TRAVELS = ["In cabin", "Carrier", "Hold"];
-const HELI_TYPES = ["Twin-engine", "Single-engine", "VIP twin-engine (AW139 / EC155)"];
-
+const TITLES = ["Trip", "Aircraft", "Luggage and extras", "Mark-up and send"];
+const CATEGORIES = ["Light", "Midsize", "Super midsize", "Large", "Ultra long range"] as const;
+type Category = (typeof CATEGORIES)[number];
+const CAT_KEY: Record<Category, string> = { Light: "light", Midsize: "midsize", "Super midsize": "super-midsize", Large: "large", "Ultra long range": "ultra-long-range" };
+const CAT_FROM_KEY: Record<string, Category> = { light: "Light", midsize: "Midsize", "super-midsize": "Super midsize", large: "Large", heavy: "Large", "ultra-long-range": "Ultra long range" };
+/** The portal still calls Large "Heavy" until its rename (build pack › Data changes); the app shows Large. */
+const BACKEND_CATEGORY = (c: Category) => (c === "Large" ? "Heavy" : c);
+const FLEX: { label: string; value: string }[] = [
+  { label: "Fixed", value: "Fixed" },
+  { label: "± 1 h", value: "± 1 hour" },
+  { label: "± 2 h", value: "± 2 hours" },
+  { label: "± 3 h", value: "± 3 hours" },
+  { label: "Same day", value: "Same day" }
+];
+const SERVICES = ["Ground transport", "Helicopter transfer", "Catering", "De-icing", "Meet and assist"] as const;
+const BAGS = [
+  { key: "large", label: "Large suitcases" },
+  { key: "medium", label: "Medium suitcases" },
+  { key: "cabin", label: "Cabin bags" },
+  { key: "soft", label: "Soft bags" }
+] as const;
+type BagKey = (typeof BAGS)[number]["key"];
 type TripType = "one_way" | "round_trip" | "multi_leg";
 interface Leg {
   from: string;
@@ -28,268 +72,123 @@ interface Leg {
   time: string;
   flex: string;
 }
-interface LegAircraft {
-  category: string;
+interface Option {
+  category: Category;
+  exact: boolean;
   model: string;
-  why: string;
 }
-interface Weapon {
-  type: string;
-  count: string;
-  permit: string;
-}
-interface Pet {
-  name: string;
-  species: string;
-  breed: string;
-  weightKg: string;
-  travels: string;
-}
-interface GroundLeg {
-  selected: boolean;
-  arrival: { enabled: boolean; location: string; vehicle: string };
-  departure: { enabled: boolean; location: string; vehicle: string };
-  passengers: string;
-  special: string;
-}
-interface HeliLeg {
-  selected: boolean;
-  passengers: string;
-  type: string;
-  from: string;
-  to: string;
-  luggage: string;
-}
-interface ExtraTransfer {
-  pickup: string;
-  dropoff: string;
-  when: string;
-  vehicle: string;
+interface Draft {
+  clientId: string;
+  tripType: TripType;
+  legs: Leg[];
+  ret: Leg;
+  passengers: number;
+  options: Option[];
+  showModel: boolean;
+  bags: Record<BagKey, number>;
+  pets: boolean;
+  petDetails: { species: string; count: number; travels: string };
+  weapons: boolean;
+  weaponDetails: { type: string; count: number; permit: string };
+  services: string[];
+  markup: number;
+  note: string;
 }
 
 const emptyLeg = (): Leg => ({ from: "", to: "", date: "", time: "", flex: "Fixed" });
-const BAG_SIZES = [
-  { key: "large", label: "Large suitcases", hint: "Checked size, about 75–80 cm · up to 32 kg", short: "large" },
-  { key: "medium", label: "Medium suitcases", hint: "About 65–70 cm · up to 23 kg", short: "medium" },
-  { key: "cabin", label: "Cabin bags", hint: "Up to 55 × 40 × 20 cm · carry-on", short: "cabin" },
-  { key: "soft", label: "Soft bags / duffels", hint: "Fit small jets best", short: "soft" }
-] as const;
-type BagKey = (typeof BAG_SIZES)[number]["key"];
-type Bags = Record<BagKey, string>;
-const bagNum = (v: string) => Math.max(0, Math.floor(Number(v) || 0));
-const bagsText = (b: Bags) =>
-  BAG_SIZES.filter((x) => bagNum(b[x.key]) > 0)
-    .map((x) => {
-      const n = bagNum(b[x.key]);
-      const noun = x.key === "large" || x.key === "medium" ? "suitcase" : "bag";
-      return `${n} ${x.short} ${noun}${n === 1 ? "" : "s"}`;
-    })
-    .join(" · ");
-const emptyGround = (): GroundLeg => ({ selected: false, arrival: { enabled: true, location: "", vehicle: "Sedan" }, departure: { enabled: false, location: "", vehicle: "SUV" }, passengers: "", special: "" });
-const emptyHeli = (): HeliLeg => ({ selected: false, passengers: "", type: "Twin-engine", from: "", to: "", luggage: "" });
-const opts = (list: readonly string[]) => list.map((x) => ({ label: x, value: x }));
+const blank = (): Draft => ({
+  clientId: "",
+  tripType: "one_way",
+  legs: [emptyLeg()],
+  ret: emptyLeg(),
+  passengers: 2,
+  options: [{ category: "Light", exact: false, model: "" }],
+  showModel: false,
+  bags: { large: 0, medium: 0, cabin: 0, soft: 0 },
+  pets: false,
+  petDetails: { species: "Dog", count: 1, travels: "In cabin" },
+  weapons: false,
+  weaponDetails: { type: "", count: 1, permit: "" },
+  services: [],
+  markup: 8,
+  note: ""
+});
 
-function Box({ title, right, children }: { title?: string; right?: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <View style={{ borderWidth: 1, borderColor: C.line, borderRadius: 10, padding: 12, marginBottom: 12, backgroundColor: C.white }}>
-      {title || right ? (
-        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-          {title ? <T bold>{title}</T> : <View />}
-          {right}
-        </View>
-      ) : null}
-      {children}
-    </View>
-  );
-}
-
-function Chips({ options, value, onChange }: { options: readonly string[]; value: string; onChange: (v: string) => void }) {
-  return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
-      {options.map((o) => (
-        <Pressable key={o} onPress={() => onChange(o)} style={{ borderWidth: 1, borderColor: value === o ? C.nav : C.line, backgroundColor: value === o ? C.nav : C.white, borderRadius: 8, paddingVertical: 8, paddingHorizontal: 12 }}>
-          <Text style={{ color: value === o ? C.white : C.ink, fontSize: 14 }}>{o}</Text>
-        </Pressable>
-      ))}
-    </View>
-  );
-}
-
-/** New request, six steps (web: AgentNewRequestWizard): client, route, aircraft, luggage, services, mark-up and send. */
+/** 02 New request in four steps: Trip, Aircraft, Luggage and extras, Mark-up and send (1 token per leg). */
 export default function NewRequest() {
-  const params = useLocalSearchParams<Record<string, string>>();
+  const { p } = useTheme();
   const insets = useSafeAreaInsets();
-  const { refreshMe } = useAuth();
+  const { width } = useWindowDimensions();
+  const params = useLocalSearchParams<Record<string, string>>();
+  const { me, refreshMe } = useAuth();
   const scrollRef = useRef<ScrollViewInstance>(null);
   const [step, setStep] = useState(1);
+  const [d, setD] = useState<Draft>(() => fromParams(params));
+  const [restored, setRestored] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // 1 · Client
   const [clients, setClients] = useState<CuratorClient[] | null>(null);
   const [clientError, setClientError] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [client, setClient] = useState<CuratorClient | null>(null);
+  const [picking, setPicking] = useState(false);
   const [adding, setAdding] = useState(false);
-
-  // 2 · Route & dates
-  const today = todayIso();
-  const initialTrip: TripType = params.trip === "one_way" ? "one_way" : params.trip === "multi_leg" ? "multi_leg" : params.from ? "round_trip" : "one_way";
-  const [tripType, setTripType] = useState<TripType>(initialTrip);
-  const [legs, setLegs] = useState<Leg[]>(() => {
-    if (params.legs) {
-      try {
-        const parsed = JSON.parse(String(params.legs));
-        if (Array.isArray(parsed) && parsed.length >= 1) {
-          return parsed.map((l: any) => ({ ...emptyLeg(), from: String(l?.from || "").toUpperCase(), to: String(l?.to || "").toUpperCase(), date: String(l?.date || ""), time: String(l?.time || "") }));
-        }
-      } catch {
-        // fall through
-      }
-    }
-    const route = String(params.route || "")
-      .split(",")
-      .map((x) => x.trim().toUpperCase())
-      .filter(Boolean);
-    if (initialTrip === "multi_leg" && route.length >= 3) return route.slice(1).map((code, i) => ({ ...emptyLeg(), from: route[i], to: code, date: i === 0 ? String(params.date || "") : "" }));
-    return [{ ...emptyLeg(), from: String(params.from || "").toUpperCase(), to: String(params.to || "").toUpperCase(), date: String(params.date || ""), time: String(params.time || "") }];
-  });
-  const [ret, setRet] = useState<Leg>({ ...emptyLeg(), date: String(params.date || "") });
-
-  // 3 · Aircraft
-  const prefCategory = CATEGORY_FROM_KEY[String(params.category || "")] || "";
-  const [aircraftMode, setAircraftMode] = useState<"same" | "per_leg">("same");
-  const [optionsWanted, setOptionsWanted] = useState(1);
-  const [optionCats, setOptionCats] = useState<string[]>([]);
-  const [practice, setPractice] = useState(false);
-  const [aircraft, setAircraft] = useState<LegAircraft[]>([{ category: prefCategory, model: "", why: "" }]);
-
-  // 4 · Passengers, luggage, pets
-  const [passengers, setPassengers] = useState(String(params.pax || ""));
-  const [legPax, setLegPax] = useState<string[]>([]);
-  const paxOfLeg = (i: number) => (i > 0 && legPax[i] !== undefined && legPax[i] !== "" ? legPax[i] : passengers);
-  const [petLegs, setPetLegs] = useState<(boolean | undefined)[]>([false]);
-  const [weaponLegs, setWeaponLegs] = useState<(boolean | undefined)[]>([false]);
-  const onLeg = (list: (boolean | undefined)[], i: number) => (i > 0 && list[i] !== undefined ? Boolean(list[i]) : Boolean(list[0]));
-  const [weapons, setWeapons] = useState<Weapon[]>([{ type: "", count: "1", permit: "" }]);
-  const [bags, setBags] = useState<Bags>({ large: "", medium: "", cabin: "", soft: "" });
-  const [luggageWeight, setLuggageWeight] = useState("");
-  const holdBags = bagNum(bags.large) + bagNum(bags.medium) + bagNum(bags.soft);
-  const allBags = holdBags + bagNum(bags.cabin);
-  const [oversize, setOversize] = useState("");
-  const [pets, setPets] = useState<Pet[]>([{ name: "", species: "Dog", breed: "", weightKg: "", travels: "In cabin" }]);
-
-  // 5 · Services
-  const [ground, setGround] = useState<GroundLeg[]>([]);
-  const [groundExtra, setGroundExtra] = useState<ExtraTransfer[]>([]);
-  const [heli, setHeli] = useState<HeliLeg[]>([]);
-  const [heliExtra, setHeliExtra] = useState<(HeliLeg & { when: string })[]>([]);
-  const [catering, setCatering] = useState(false);
-  const [deicing, setDeicing] = useState(false);
-  const [meetAssist, setMeetAssist] = useState(false);
-  const [notes, setNotes] = useState("");
-
-  // 6 · Margin & send
-  const [marginPct, setMarginPct] = useState("8");
-  const [balance, setBalance] = useState<number | null>(null);
+  const [airport, setAirport] = useState<{ leg: number; side: "from" | "to" } | null>(null);
   const [sending, setSending] = useState(false);
   const [needTokens, setNeedTokens] = useState(false);
+  const set = (patch: Partial<Draft>) => setD((x) => ({ ...x, ...patch }));
 
+  // Clients, and a draft kept from last time (only when not opened with details)
   const loadClients = async (selectId?: string) => {
     try {
       const res = await api.curator.clients();
       const list: CuratorClient[] = res.data || [];
       setClients(list);
       setClientError(null);
-      const want = selectId || params.client;
-      if (want) {
-        const found = list.find((c) => c.id === want);
-        if (found) setClient(found);
-      }
+      if (selectId) set({ clientId: selectId });
     } catch (err: any) {
       setClientError(err?.message || "Your clients could not be loaded.");
     }
   };
   useEffect(() => {
     loadClients();
-    api.curator
-      .me()
-      .then((r) => {
-        setBalance(Number(r?.data?.tokens) || 0);
-        setPractice(r?.data ? r.data.agreementSigned === false : false);
-      })
-      .catch(() => undefined);
+    const fromOutside = Boolean(params.from || params.legs || params.client);
+    if (!fromOutside)
+      loadDraft<Draft>().then((saved) => {
+        if (saved && saved.legs) {
+          setD({ ...blank(), ...saved });
+          setRestored(true);
+        }
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Legs as flown: a round trip adds the return leg. */
+  const client = (clients || []).find((c) => c.id === d.clientId) || null;
   const flightLegs: Leg[] = useMemo(() => {
-    if (tripType === "round_trip") return [legs[0], { ...ret, from: legs[0].to, to: legs[0].from }];
-    if (tripType === "one_way") return [legs[0]];
-    return legs;
-  }, [tripType, legs, ret]);
-  const petLegIdx = flightLegs.map((_, i) => i).filter((i) => onLeg(petLegs, i));
-  const weaponLegIdx = flightLegs.map((_, i) => i).filter((i) => onLeg(weaponLegs, i));
-  const hasPets = petLegIdx.length > 0;
-  const hasWeapons = weaponLegIdx.length > 0;
-  const setLegFlag = (which: "pets" | "weapons", i: number, v: boolean) =>
-    (which === "pets" ? setPetLegs : setWeaponLegs)((prev) => {
-      const next = [...prev];
-      next[i] = i === 0 ? v : v === Boolean(prev[0]) ? undefined : v;
-      return next;
-    });
-
-  useEffect(() => {
-    const n = flightLegs.length;
-    setAircraft((prev) => (prev.length === n ? prev : Array.from({ length: n }, (_, i) => prev[i] || { ...prev[0], model: "", why: "" })));
-    setGround((prev) => (prev.length === n ? prev : Array.from({ length: n }, (_, i) => prev[i] || emptyGround())));
-    setHeli((prev) => (prev.length === n ? prev : Array.from({ length: n }, (_, i) => prev[i] || emptyHeli())));
-  }, [flightLegs.length]);
-
-  const filteredClients = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const list = clients || [];
-    if (!q) return list.slice(0, 8);
-    return list.filter((c) => [c.name, c.authorisedPerson, c.assistant, c.email].some((v) => String(v || "").toLowerCase().includes(q)));
-  }, [clients, search]);
-
+    if (d.tripType === "round_trip") return [d.legs[0], { ...d.ret, from: d.legs[0].to, to: d.legs[0].from }];
+    if (d.tripType === "one_way") return [d.legs[0]];
+    return d.legs;
+  }, [d.tripType, d.legs, d.ret]);
   const tokenCost = flightLegs.length;
-  const legDateFlag = (i: number): string | null => {
-    const l = flightLegs[i];
-    if (!l || !l.date) return null;
-    if (l.date < today) return `Leg ${i + 1}: dates in the past cannot be requested.`;
-    if (i > 0) {
-      const prev = flightLegs[i - 1];
-      if (prev?.date && l.date < prev.date)
-        return tripType === "round_trip" ? `Return leg cannot be dated before Leg 1 (${dayShort(prev.date)}).` : `Leg ${i + 1} cannot be dated before Leg ${i} (${dayShort(prev.date)}).`;
-      if (prev?.date && l.date === prev.date && l.time && prev.time && l.time < prev.time)
-        return tripType === "round_trip" ? `Return departure (${l.time}) cannot be before Leg 1 (${prev.time}).` : `Leg ${i + 1} departure (${l.time}) cannot be before Leg ${i} (${prev.time}).`;
-    }
-    return null;
-  };
+  const today = todayIso();
+  const bagTotal = BAGS.reduce((a, b) => a + d.bags[b.key], 0);
 
   const validate = (s: number): string | null => {
-    if (s === 1 && !client) return "Pick the client first.";
-    if (s === 2) {
+    if (s === 1) {
+      if (!d.clientId) return "Pick the client first.";
       for (let i = 0; i < flightLegs.length; i++) {
         const l = flightLegs[i];
         if (!l.from || !l.to) return `Leg ${i + 1}: pick both airports.`;
         if (l.from === l.to) return `Leg ${i + 1}: departure and destination are the same.`;
         if (!l.date) return `Leg ${i + 1}: add the date.`;
-        const dateFlag = legDateFlag(i);
-        if (dateFlag) return dateFlag;
+        if (l.date < today) return `Leg ${i + 1}: dates in the past cannot be requested.`;
+        const prev = flightLegs[i - 1];
+        if (prev?.date && l.date < prev.date) return `Leg ${i + 1} cannot be dated before leg ${i}.`;
+        if (prev?.date && l.date === prev.date && l.time && prev.time && l.time < prev.time) return `Leg ${i + 1} cannot depart before leg ${i}.`;
       }
-      if (!(Number(passengers) >= 1)) return "Leg 1: add the number of passengers.";
-      for (let i = 1; i < flightLegs.length; i++) if (!(Number(paxOfLeg(i)) >= 1)) return `Leg ${i + 1}: add the number of passengers.`;
+      if (d.passengers < 1) return "Add the number of passengers.";
     }
     if (s === 3) {
-      const list = aircraftMode === "same" ? [aircraft[0]] : aircraft;
-      if (list.some((a) => !a || !a.category)) return aircraftMode === "same" ? "Pick a category." : "Pick a category for every leg.";
-      for (let k = 1; k < optionsWanted; k++) if (!optionCats[k]) return `Pick a category for option ${"ABCD"[k]}.`;
+      if (d.weapons && !d.weaponDetails.type.trim()) return "Add the weapon type, or switch Weapons off.";
     }
-    if (s === 4) {
-      if (hasPets && !pets.some((p) => p.species || p.breed)) return "Add the pet details, or untick Pets on the legs (step 2).";
-      if (hasWeapons && !weapons.some((w) => w.type.trim())) return "Add the weapon type, or untick Weapons on the legs (step 2).";
-    }
+    if (s === 4 && (d.markup < 0 || d.markup > CURATOR_RATE_CAP)) return `Your mark-up can be at most ${CURATOR_RATE_CAP} %.`;
     return null;
   };
 
@@ -298,7 +197,6 @@ export default function NewRequest() {
       for (let s = step; s < target; s++) {
         const msg = validate(s);
         if (msg) {
-          setStep(s);
           setError(msg);
           return;
         }
@@ -309,8 +207,71 @@ export default function NewRequest() {
     scrollRef.current?.scrollTo({ y: 0, animated: true });
   };
 
+  const close = async () => {
+    const touched = d.clientId || d.legs.some((l) => l.from || l.to || l.date);
+    const leave = () => (router.canGoBack() ? router.back() : router.replace("/"));
+    if (!touched) return leave();
+    const keep = await confirm("Keep this request as a draft? It opens again next time.", { title: "Close the request", ok: "Keep draft" });
+    if (keep) await saveDraft(d);
+    else await clearDraft();
+    leave();
+  };
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (step > 1) go(step - 1);
+      else close();
+      return true;
+    });
+    return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, d]);
+
+  const payload = () => {
+    const legIdx = flightLegs.map((_, i) => i);
+    const ruleLines = d.options.map((o, i) => `Option ${"ABCD"[i]}: ${o.category}${o.exact ? " only" : " or larger"}${o.model.trim() ? ` · preferred ${o.model.trim()}` : ""}`);
+    const flexLines = flightLegs.map((l, i) => (l.flex && l.flex !== "Fixed" ? `Leg ${i + 1} flexibility: ${l.flex}` : "")).filter(Boolean);
+    const groundOn = d.services.includes("Ground transport");
+    const heliOn = d.services.includes("Helicopter transfer");
+    const A = d.options[0];
+    return {
+      clientId: d.clientId,
+      tripType: d.tripType,
+      source: "curator",
+      legs: flightLegs.map((l) => ({ ...l, pax: d.passengers, pets: d.pets, weapons: d.weapons })),
+      passengers: d.passengers,
+      aircraftMode: "same",
+      legAircraft: flightLegs.map(() => ({ category: BACKEND_CATEGORY(A.category), categoryRule: A.exact ? "exact" : "minimum", model: A.model.trim(), why: "" })),
+      options: d.options.map((o) => ({ category: BACKEND_CATEGORY(o.category), categoryLabel: o.category, categoryRule: o.exact ? "exact" : "minimum", model: o.model.trim() })),
+      suitcases: d.bags.large + d.bags.medium,
+      luggageSizes: { ...d.bags },
+      hasPets: d.pets,
+      pets: d.pets ? Array.from({ length: Math.max(1, d.petDetails.count) }, () => ({ name: "", species: d.petDetails.species, breed: "", weightKg: 0, travels: d.petDetails.travels, legs: legIdx })) : [],
+      hasWeapons: d.weapons,
+      weapons: d.weapons ? [{ type: d.weaponDetails.type.trim(), count: Math.max(1, d.weaponDetails.count), permit: d.weaponDetails.permit.trim(), legs: legIdx }] : [],
+      ground: {
+        enabled: groundOn,
+        legs: flightLegs.map((_, i) => ({ selected: groundOn, arrival: { enabled: true, location: "", vehicle: "Sedan" }, departure: { enabled: false, location: "", vehicle: "SUV" }, leg: i + 1, passengers: d.passengers, special: "" })),
+        extra: []
+      },
+      helicopter: {
+        enabled: heliOn,
+        legs: flightLegs.map((_, i) => ({ selected: heliOn, passengers: d.passengers, type: "Twin-engine", from: "", to: "", luggage: "", leg: i + 1, when: "on arrival" })),
+        extra: []
+      },
+      catering: d.services.includes("Catering"),
+      deicing: d.services.includes("De-icing"),
+      meetAssist: d.services.includes("Meet and assist"),
+      services: d.services,
+      // The category rule is also written into the note so the desk sees it before the request view shows it
+      notes: [d.note.trim(), ...ruleLines, ...flexLines].filter(Boolean).join("\n"),
+      marginPct: d.markup,
+      optionsWanted: d.options.length,
+      optionCategories: d.options.length > 1 ? d.options.map((o) => BACKEND_CATEGORY(o.category)) : []
+    };
+  };
+
   const submit = async () => {
-    for (let s = 1; s <= 5; s++) {
+    for (let s = 1; s <= 4; s++) {
       const msg = validate(s);
       if (msg) {
         setStep(s);
@@ -318,507 +279,514 @@ export default function NewRequest() {
         return;
       }
     }
-    const rate = Number(marginPct);
-    if (!(rate >= 0) || rate > CURATOR_RATE_CAP) {
-      setStep(6);
-      setError(`Your margin can be at most ${CURATOR_RATE_CAP} %.`);
+    if (me && !me.agreementSigned) {
+      setError("Sign your Curator agreement and acknowledge the code of conduct before your first request.");
       return;
     }
     setSending(true);
     setError(null);
     setNeedTokens(false);
-    const aircraftList = aircraftMode === "same" ? flightLegs.map(() => aircraft[0]) : aircraft;
+    const body = payload();
     try {
-      const created = await api.curator.createRequest({
-        clientId: client!.id,
-        tripType,
-        legs: flightLegs.map((l, i) => ({ ...l, pax: Number(paxOfLeg(i)) || Number(passengers), pets: onLeg(petLegs, i), weapons: onLeg(weaponLegs, i) })),
-        passengers: Number(passengers),
-        aircraftMode,
-        legAircraft: aircraftList,
-        suitcases: holdBags,
-        luggageSizes: { large: bagNum(bags.large), medium: bagNum(bags.medium), cabin: bagNum(bags.cabin), soft: bagNum(bags.soft) },
-        luggageWeightKg: Number(luggageWeight) > 0 ? Math.round(Number(luggageWeight)) : undefined,
-        oversizeItems: oversize,
-        hasPets,
-        pets: hasPets ? pets.map((p) => ({ ...p, weightKg: Number(p.weightKg) || 0, legs: petLegIdx })) : [],
-        hasWeapons,
-        weapons: hasWeapons
-          ? weapons.filter((w) => w.type.trim()).map((w) => ({ type: w.type.trim(), count: Math.max(1, Number(w.count) || 1), permit: w.permit.trim(), legs: weaponLegIdx }))
-          : [],
-        ground: {
-          enabled: ground.some((g) => g.selected) || groundExtra.length > 0,
-          legs: ground.map((g, i) => ({ ...g, leg: i + 1, passengers: Number(g.passengers) || Number(passengers) })),
-          extra: groundExtra
-        },
-        helicopter: {
-          enabled: heli.some((h) => h.selected) || heliExtra.length > 0,
-          legs: heli.map((h, i) => ({ ...h, leg: i + 1, when: "on arrival", passengers: Number(h.passengers) || Number(passengers) })),
-          extra: heliExtra
-        },
-        catering,
-        deicing,
-        meetAssist,
-        notes,
-        marginPct: Number(marginPct) || 0,
-        optionsWanted,
-        optionCategories: optionsWanted > 1 ? Array.from({ length: optionsWanted }, (_, k) => (k === 0 ? aircraft[0]?.category || "" : optionCats[k] || "")) : []
-      });
+      const created = await api.curator.createRequest(body);
+      await clearDraft();
       emit("tokens-changed");
       refreshMe();
-      toast(`Request ${created?.data?.requestNumber || ""} has been sent to the desk. ${tokenCost} token${tokenCost === 1 ? "" : "s"} used.`.replace("  ", " "));
+      toast(`Request ${created?.data?.requestNumber || ""} sent to the desk · ${plural(tokenCost, "token")} used.`.replace("  ", " "));
       router.replace("/requests");
     } catch (err: any) {
+      if (err instanceof ApiError && err.code === "NETWORK") {
+        await saveDraft(d);
+        await queueRequest(body);
+        toast("You are offline. The request is kept and sent as soon as you are back online.");
+        router.replace("/requests");
+        return;
+      }
       if (err?.code === "INSUFFICIENT_TOKENS") setNeedTokens(true);
       setError(err?.message || "The request could not be sent.");
-      toast(err?.message || "The request could not be sent.", "error");
     } finally {
       setSending(false);
     }
   };
 
-  // A leg's arrival becomes the next leg's departure while that one is empty or still followed it
   const updateLeg = (i: number, patch: Partial<Leg>) =>
-    setLegs((prev) =>
-      prev.map((l, j) => {
+    setD((x) => ({
+      ...x,
+      legs: x.legs.map((l, j) => {
         if (j === i) return { ...l, ...patch };
-        if (j === i + 1 && patch.to !== undefined && (!l.from || l.from === prev[i].to)) return { ...l, from: patch.to };
+        if (j === i + 1 && patch.to !== undefined && (!l.from || l.from === x.legs[i].to)) return { ...l, from: patch.to };
         return l;
       })
-    );
-  const updateAircraft = (i: number, patch: Partial<LegAircraft>) => setAircraft((prev) => prev.map((a, j) => (j === i ? { ...a, ...patch } : a)));
-  const updateGround = (i: number, patch: Partial<GroundLeg>) => setGround((prev) => prev.map((g, j) => (j === i ? { ...g, ...patch } : g)));
-  const updateHeli = (i: number, patch: Partial<HeliLeg>) => setHeli((prev) => prev.map((h, j) => (j === i ? { ...h, ...patch } : h)));
-  const legHead = (i: number) => `Leg ${i + 1} · ${flightLegs[i]?.from || "—"} → ${flightLegs[i]?.to || "—"}`;
+    }));
+  const setTrip = (t: TripType) =>
+    setD((x) => ({ ...x, tripType: t, legs: t === "multi_leg" && x.legs.length < 2 ? [x.legs[0], { ...emptyLeg(), from: x.legs[0].to }] : t === "multi_leg" ? x.legs : [x.legs[0]] }));
+  const setOptionCount = (n: number) =>
+    setD((x) => ({ ...x, options: Array.from({ length: n }, (_, i) => x.options[i] || { category: CATEGORIES[Math.min(i, 4)], exact: false, model: "" }) }));
+  const updateOption = (i: number, patch: Partial<Option>) => setD((x) => ({ ...x, options: x.options.map((o, j) => (j === i ? { ...o, ...patch } : o)) }));
 
-  /* ───────────── steps ───────────── */
-
-  const step1 = (
-    <View>
-      <H2>Who is the client?</H2>
-      <Field label="Search my clients" value={search} onChangeText={setSearch} placeholder="Name, owner or email" autoCapitalize="none" />
-      {clientError ? <Notice tone="bad">{clientError}</Notice> : null}
-      {clients && filteredClients.length > 0 ? (
-        <View style={{ borderWidth: 1, borderColor: C.line, borderRadius: 10, overflow: "hidden", marginBottom: 12 }}>
-          {filteredClients.map((c, i) => (
-            <Pressable key={c.id} onPress={() => setClient(c)} style={{ padding: 12, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: C.line, backgroundColor: client?.id === c.id ? C.goldTint : C.white }}>
-              <T bold>{c.name}</T>
-              <Mu>
-                {c.authorisedPerson} ({c.type === "Person" ? "client" : "owner"}){c.assistant ? ` · ${c.assistant} (assistant)` : ""} · {c.trips} trip{c.trips === 1 ? "" : "s"}
-              </Mu>
-            </Pressable>
-          ))}
+  /* ───────────── step 1 · Trip ───────────── */
+  const routeCard = (i: number, l: Leg, title?: string) => (
+    <LinearGradient key={i} colors={[p.heroFrom, p.scheme === "dark" ? "#101830" : p.heroTo]} start={{ x: 0, y: 0 }} end={{ x: 0.4, y: 1 }} style={{ borderRadius: 24, padding: 16, borderWidth: p.scheme === "light" ? 1 : 0, borderColor: p.border }}>
+      {title ? (
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <Text style={[TY.label, { color: p.textMuted }]}>{title}</Text>
+          {d.tripType === "multi_leg" && d.legs.length > 2 ? <PillButton title="Remove" tone="muted" onPress={() => set({ legs: d.legs.filter((_, j) => j !== i) })} /> : null}
         </View>
       ) : null}
-      {clients && filteredClients.length === 0 ? <Mu style={{ marginBottom: 12 }}>{search ? "No client matches." : "You have no clients yet."}</Mu> : null}
-      {!clients && !clientError ? <Mu>Loading your clients…</Mu> : null}
-      <T>
-        Not in your list? <LinkText onPress={() => setAdding(true)}>Add a new client</LinkText>: company, authorised owner, assistant (optional), email, WhatsApp.
-      </T>
-      {client ? (
-        <Box>
-          <Mu>Selected</Mu>
-          <T bold style={{ fontSize: 18 }}>
-            {client.name}
-          </T>
-          <Mu>
-            Authorised owner: {client.authorisedPerson} · Documents to: {client.documentsTo}
-          </Mu>
-        </Box>
-      ) : null}
-    </View>
-  );
-
-  const legDateBox = (i: number, value: string, onChange: (v: string) => void, min: string) => (
-    <DateField label="Date" value={value} onChange={onChange} min={min} error={Boolean(legDateFlag(i))} />
-  );
-
-  const step2 = (
-    <View>
-      <H2>Route &amp; dates</H2>
-      <Segmented
-        value={tripType}
-        onChange={(k) => {
-          setTripType(k);
-          if (k === "multi_leg" && legs.length < 2) setLegs((prev) => [...prev, { ...emptyLeg(), from: prev[0].to }]);
-          if (k !== "multi_leg") setLegs((prev) => [prev[0]]);
-        }}
-        options={[
-          ["one_way", "One way"],
-          ["round_trip", "Round trip"],
-          ["multi_leg", "Multi-leg"]
-        ]}
-      />
-      {legs.map((l, i) => (
-        <Box key={i} title={`Leg ${i + 1}`} right={tripType === "multi_leg" && legs.length > 2 ? <LinkText onPress={() => setLegs((prev) => prev.filter((_, j) => j !== i))}>Remove</LinkText> : undefined}>
-          <AirportField label="From" value={l.from} onChange={(code) => updateLeg(i, { from: code })} />
-          <AirportField label="To" value={l.to} onChange={(code) => updateLeg(i, { to: code })} />
-          {legDateBox(i, l.date, (v) => updateLeg(i, { date: v }), i > 0 && legs[i - 1]?.date && legs[i - 1].date > today ? legs[i - 1].date : today)}
-          <TimeField label="Departure (local)" value={l.time} onChange={(v) => updateLeg(i, { time: v })} />
-          <Select label="Flexibility" value={l.flex} onChange={(v) => updateLeg(i, { flex: v })} options={opts(FLEX)} />
-          {legDateFlag(i) ? <Notice tone="bad">{legDateFlag(i) || ""}</Notice> : null}
-        </Box>
-      ))}
-      {tripType === "round_trip" ? (
-        <Box title={`Leg 2 · return · ${legs[0].to || "—"} → ${legs[0].from || "—"}`}>
-          {legDateBox(1, ret.date, (v) => setRet({ ...ret, date: v }), legs[0]?.date && legs[0].date > today ? legs[0].date : today)}
-          <TimeField label="Departure (local)" value={ret.time} onChange={(v) => setRet({ ...ret, time: v })} />
-          <Select label="Flexibility" value={ret.flex} onChange={(v) => setRet({ ...ret, flex: v })} options={opts(FLEX)} />
-          {legDateFlag(1) ? <Notice tone="bad">{legDateFlag(1) || ""}</Notice> : null}
-        </Box>
-      ) : null}
-      {tripType === "multi_leg" ? <Button title="+ Add leg" onPress={() => setLegs((prev) => [...prev, { ...emptyLeg(), from: prev[prev.length - 1].to }])} style={{ marginBottom: 12, alignSelf: "flex-start" }} /> : null}
-      <Box title="On board, per leg">
-        {flightLegs.map((l, i) => (
-          <View key={i} style={{ borderTopWidth: i === 0 ? 0 : 1, borderTopColor: C.line, paddingTop: i === 0 ? 0 : 10 }}>
-            <T bold>
-              Leg {i + 1} <Text style={{ color: C.mute, fontWeight: "400" }}>{`${l.from || "—"} → ${l.to || "—"}`}</Text>
-            </T>
-            {i === 0 ? (
-              <Field label="Passengers" value={passengers} onChangeText={(v) => setPassengers(v.replace(/[^0-9]/g, "").slice(0, 3))} keyboardType="number-pad" />
-            ) : (
-              <Field
-                label="Passengers"
-                value={legPax[i] ?? ""}
-                placeholder={`${passengers || "—"} · same as leg 1`}
-                onChangeText={(v) =>
-                  setLegPax((list) => {
-                    const next = [...list];
-                    next[i] = v.replace(/[^0-9]/g, "").slice(0, 3);
-                    return next;
-                  })
-                }
-                keyboardType="number-pad"
-              />
-            )}
-            <View style={{ flexDirection: "row", gap: 20, marginBottom: 8 }}>
-              <Checkbox checked={onLeg(petLegs, i)} onChange={(v) => setLegFlag("pets", i, v)} label="Pets" />
-              <Checkbox checked={onLeg(weaponLegs, i)} onChange={(v) => setLegFlag("weapons", i, v)} label="Weapons" />
-            </View>
-          </View>
-        ))}
-        {flightLegs.length > 1 ? <Mu>Legs 2 and on follow leg 1 until you change them.</Mu> : null}
-        {hasPets || hasWeapons ? <Mu>Add the {[hasPets ? "pet" : "", hasWeapons ? "weapon" : ""].filter(Boolean).join(" and ")} details in step 4.</Mu> : null}
-      </Box>
-      <Mu>Each leg uses 1 token when the request is sent.</Mu>
-    </View>
-  );
-
-  const step3 = (
-    <View>
-      <H2>Aircraft and options</H2>
-      <Label>How many options should the desk offer?</Label>
-      <Segmented
-        value={optionsWanted}
-        onChange={setOptionsWanted}
-        options={[
-          [1, "1 · one aircraft"],
-          [2, "2 options"],
-          [3, "3 options"],
-          [4, "4 options"]
-        ]}
-      />
-      {optionsWanted > 1 ? <Mu style={{ marginBottom: 8 }}>The desk compares {optionsWanted} aircraft. Option A uses the category below; pick a category for each other option.</Mu> : null}
-      {optionsWanted > 1
-        ? Array.from({ length: optionsWanted - 1 }, (_, k) => k + 1).map((k) => (
-            <View key={k}>
-              <Label>{`Option ${"ABCD"[k]} · category`}</Label>
-              <Chips
-                options={CATEGORIES}
-                value={optionCats[k] || ""}
-                onChange={(c) =>
-                  setOptionCats((prev) => {
-                    const next = [...prev];
-                    next[k] = c;
-                    return next;
-                  })
-                }
-              />
-            </View>
-          ))
-        : null}
-      {flightLegs.length > 1 ? (
-        <Segmented
-          value={aircraftMode}
-          onChange={setAircraftMode}
-          options={[
-            ["same", "Same aircraft on all legs"],
-            ["per_leg", "Different aircraft per leg"]
-          ]}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <Pressable onPress={() => setAirport({ leg: i, side: "from" })} accessibilityRole="button" accessibilityLabel={`From: ${l.from || "choose"}`} style={{ flex: 1, minHeight: 44 }}>
+          <Text style={[TY.label, { color: p.textMuted, letterSpacing: 1.1 }]}>From</Text>
+          <Text style={{ fontFamily: F.sora700, fontSize: 30, color: l.from ? p.text : p.locked }}>{l.from || "ICAO"}</Text>
+          <Text style={{ fontFamily: F.body500, fontSize: 12, color: p.textMuted }} numberOfLines={1}>
+            {l.from ? cityName(l.from) || " " : "Tap to choose"}
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => updateLeg(i, { from: l.to, to: l.from })}
+          accessibilityRole="button"
+          accessibilityLabel="Swap airports"
+          style={{ width: 44, height: 44, borderRadius: 22, borderWidth: 1, borderColor: alpha(p.gold, 0.4), backgroundColor: p.background, alignItems: "center", justifyContent: "center" }}
+        >
+          <Icon name="swap" size={18} color={p.gold} strokeWidth={2} />
+        </Pressable>
+        <Pressable onPress={() => setAirport({ leg: i, side: "to" })} accessibilityRole="button" accessibilityLabel={`To: ${l.to || "choose"}`} style={{ flex: 1, minHeight: 44, alignItems: "flex-end" }}>
+          <Text style={[TY.label, { color: p.textMuted, letterSpacing: 1.1 }]}>To</Text>
+          <Text style={{ fontFamily: F.sora700, fontSize: 30, color: l.to ? p.text : p.locked }}>{l.to || "ICAO"}</Text>
+          <Text style={{ fontFamily: F.body500, fontSize: 12, color: p.textMuted }} numberOfLines={1}>
+            {l.to ? cityName(l.to) || " " : "Tap to choose"}
+          </Text>
+        </Pressable>
+      </View>
+      <View style={{ marginTop: 6 }}>
+        <RouteArc width={width - 40 - 32} height={26} baseline={0.85} lift={1.23} plane={false} dashedTrack={false} drawMs={1400} strokeWidth={2} dotRadius={4} endColor={p.sky} />
+      </View>
+      <View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
+        <DateField
+          label={`Date · leg ${i + 1}`}
+          value={l.date}
+          min={i > 0 && flightLegs[i - 1]?.date && flightLegs[i - 1].date > today ? flightLegs[i - 1].date : today}
+          onChange={(v) => (i === 1 && d.tripType === "round_trip" ? set({ ret: { ...d.ret, date: v } }) : updateLeg(i, { date: v }))}
+          style={{ flex: 1 }}
+          renderTrigger={(open, shown) => (
+            <Pressable onPress={open} accessibilityRole="button" accessibilityLabel={`Date: ${shown || "not set"}`} style={{ minHeight: 52, borderRadius: 14, backgroundColor: p.background, paddingHorizontal: 12, paddingVertical: 8 }}>
+              <Text style={{ fontFamily: F.body500, fontSize: 11, color: p.textMuted }}>Date</Text>
+              <Text style={{ fontFamily: F.body600, fontSize: 14, color: l.date ? p.text : p.textMuted }}>{l.date ? dayShort(l.date) : "Choose"}</Text>
+            </Pressable>
+          )}
         />
-      ) : null}
-      {(aircraftMode === "same" ? [0] : flightLegs.map((_, i) => i)).map((i) => {
-        const a = aircraft[i] || { category: "", model: "", why: "" };
-        const l = flightLegs[i];
-        const title =
-          aircraftMode === "same"
-            ? flightLegs.length > 1
-              ? `All ${flightLegs.length} legs`
-              : `Leg 1 · ${l.from || "—"} → ${l.to || "—"}${l.date ? ` · ${dayShort(l.date)}` : ""}`
-            : `Leg ${i + 1} · ${l.from || "—"} → ${l.to || "—"}${l.date ? ` · ${dayShort(l.date)}` : ""}`;
-        return (
-          <Box key={i} title={title}>
-            <Chips options={CATEGORIES} value={a.category} onChange={(c) => updateAircraft(i, { category: c })} />
-            <Field label="Preferred model (optional)" value={a.model} onChangeText={(v) => updateAircraft(i, { model: v })} />
-            <Field label="Why (optional)" value={a.why} onChangeText={(v) => updateAircraft(i, { why: v })} />
-          </Box>
-        );
-      })}
-    </View>
-  );
-
-  const step4 = (
-    <View>
-      <H2>Luggage, pets and weapons</H2>
-      <Mu style={{ marginBottom: 10 }}>
-        Passengers: {flightLegs.map((_, i) => paxOfLeg(i) || "—").join(" / ")} {flightLegs.length > 1 ? "(per leg)" : ""} · set in step 2.
-      </Mu>
-      <Box title="Luggage by size">
-        <Mu style={{ marginBottom: 8 }}>{allBags > 0 ? `${allBags} piece${allBags === 1 ? "" : "s"} in all · ${holdBags} in the hold` : "Leave at 0 if there is no luggage"}</Mu>
-        {BAG_SIZES.map((b) => (
-          <Field
-            key={b.key}
-            label={b.label}
-            value={bags[b.key]}
-            placeholder="0"
-            keyboardType="number-pad"
-            hint={b.hint}
-            onChangeText={(v) => setBags((prev) => ({ ...prev, [b.key]: v.replace(/[^0-9]/g, "").slice(0, 2) }))}
+        <TimeField
+          label={`Departure (local) · leg ${i + 1}`}
+          value={l.time}
+          onChange={(v) => (i === 1 && d.tripType === "round_trip" ? set({ ret: { ...d.ret, time: v } }) : updateLeg(i, { time: v }))}
+          style={{ flex: 1 }}
+          renderTrigger={(open) => (
+            <Pressable onPress={open} accessibilityRole="button" accessibilityLabel={`Departure local time: ${l.time || "not set"}`} style={{ minHeight: 52, borderRadius: 14, backgroundColor: p.background, paddingHorizontal: 12, paddingVertical: 8 }}>
+              <Text style={{ fontFamily: F.body500, fontSize: 11, color: p.textMuted }}>Departure (local)</Text>
+              <Text style={{ fontFamily: F.body600, fontSize: 14, color: l.time ? p.text : p.textMuted }}>{l.time || "Any time"}</Text>
+            </Pressable>
+          )}
+        />
+      </View>
+      <ChipRow style={{ marginTop: 10, marginHorizontal: -20 }}>
+        {FLEX.map((f) => (
+          <Chip
+            key={f.value}
+            label={f.label}
+            on={l.flex === f.value}
+            onPress={() => (i === 1 && d.tripType === "round_trip" ? set({ ret: { ...d.ret, flex: f.value } }) : updateLeg(i, { flex: f.value }))}
           />
         ))}
-        <Field label="Oversize items" value={oversize} onChangeText={setOversize} placeholder="e.g. Golf bag ×1, skis ×2, pram" />
-        <Field label="Total weight, approx. (kg, optional)" value={luggageWeight} onChangeText={(v) => setLuggageWeight(v.replace(/[^0-9]/g, "").slice(0, 4))} keyboardType="number-pad" />
-      </Box>
-      {hasPets ? (
-        <Box title={`Pets · ${petLegIdx.map((i) => `leg ${i + 1}`).join(", ")}`}>
-          {pets.map((p, i) => {
-            const set = (patch: Partial<Pet>) => setPets((prev) => prev.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-            return (
-              <View key={i} style={{ borderTopWidth: i === 0 ? 0 : 1, borderTopColor: C.line, paddingTop: i === 0 ? 0 : 10 }}>
-                <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                  <T bold>Pet {i + 1}</T>
-                  {pets.length > 1 ? <LinkText onPress={() => setPets((prev) => prev.filter((_, j) => j !== i))}>Remove</LinkText> : null}
-                </View>
-                <Field label="Name (optional)" value={p.name} onChangeText={(v) => set({ name: v })} />
-                <Select label="Species" value={p.species} onChange={(v) => set({ species: v })} options={opts(SPECIES)} />
-                <Field label="Breed" value={p.breed} onChangeText={(v) => set({ breed: v })} />
-                <Field label="Weight kg" value={p.weightKg} onChangeText={(v) => set({ weightKg: v.replace(/[^0-9.]/g, "") })} keyboardType="decimal-pad" />
-                <Select label="Travels" value={p.travels} onChange={(v) => set({ travels: v })} options={opts(TRAVELS)} />
-              </View>
-            );
-          })}
-          <Button title="+ Add pet" small onPress={() => setPets((prev) => [...prev, { name: "", species: "Dog", breed: "", weightKg: "", travels: "In cabin" }])} style={{ alignSelf: "flex-start" }} />
-        </Box>
-      ) : null}
-      {hasWeapons ? (
-        <Box title={`Weapons · ${weaponLegIdx.map((i) => `leg ${i + 1}`).join(", ")}`}>
-          {weapons.map((w, i) => {
-            const set = (patch: Partial<Weapon>) => setWeapons((prev) => prev.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-            return (
-              <View key={i} style={{ borderTopWidth: i === 0 ? 0 : 1, borderTopColor: C.line, paddingTop: i === 0 ? 0 : 10 }}>
-                <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                  <T bold>Weapon {i + 1}</T>
-                  {weapons.length > 1 ? <LinkText onPress={() => setWeapons((prev) => prev.filter((_, j) => j !== i))}>Remove</LinkText> : null}
-                </View>
-                <Field label="Type" value={w.type} placeholder="e.g. Hunting rifle" onChangeText={(v) => set({ type: v })} />
-                <Field label="Count" value={w.count} onChangeText={(v) => set({ count: v.replace(/[^0-9]/g, "") })} keyboardType="number-pad" />
-                <Field label="Permit number (optional)" value={w.permit} onChangeText={(v) => set({ permit: v })} />
-              </View>
-            );
-          })}
-          <Button title="+ Add weapon" small onPress={() => setWeapons((prev) => [...prev, { type: "", count: "1", permit: "" }])} style={{ alignSelf: "flex-start" }} />
-          <Mu style={{ marginTop: 8 }}>The desk arranges the declarations with the operator and the airports.</Mu>
-        </Box>
-      ) : null}
-    </View>
+      </ChipRow>
+    </LinearGradient>
   );
 
-  const step5 = (
-    <View>
-      <H2>Services</H2>
-      <Box title="Ground transportation">
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16, marginBottom: 8 }}>
-          {flightLegs.map((_, i) => (
-            <Checkbox key={i} checked={Boolean(ground[i]?.selected)} onChange={(v) => updateGround(i, { selected: v })} label={`Leg ${i + 1}`} />
-          ))}
-        </View>
-        {ground.map((g, i) =>
-          !g.selected ? null : (
-            <View key={i} style={{ borderTopWidth: 1, borderTopColor: C.line, paddingTop: 10, marginBottom: 6 }}>
-              <T bold>{legHead(i)}</T>
-              {(["arrival", "departure"] as const).map((k, n) => (
-                <View key={k} style={{ marginTop: 6 }}>
-                  <Checkbox
-                    checked={g[k].enabled}
-                    onChange={(v) => updateGround(i, { [k]: { ...g[k], enabled: v } } as Partial<GroundLeg>)}
-                    label={`${n + 1} · ${k === "arrival" ? "On arrival · drop-off" : "On departure · pick-up"}`}
-                  />
-                  {g[k].enabled ? (
-                    <View>
-                      <Field
-                        label={k === "arrival" ? "Drop-off location" : "Pick-up location"}
-                        value={g[k].location}
-                        onChangeText={(v) => updateGround(i, { [k]: { ...g[k], location: v } } as Partial<GroundLeg>)}
-                      />
-                      <Chips options={VEHICLES} value={g[k].vehicle} onChange={(v) => updateGround(i, { [k]: { ...g[k], vehicle: v } } as Partial<GroundLeg>)} />
-                    </View>
-                  ) : null}
-                </View>
-              ))}
-              <Field label="Passengers" value={g.passengers} placeholder={passengers} onChangeText={(v) => updateGround(i, { passengers: v.replace(/[^0-9]/g, "") })} keyboardType="number-pad" />
-              <Field label="Special requests" value={g.special} onChangeText={(v) => updateGround(i, { special: v })} />
+  const step1 = (
+    <View style={{ gap: 14 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8, paddingLeft: 12, paddingRight: 8, borderRadius: 16, backgroundColor: p.surface }}>
+        {client ? (
+          <>
+            <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: p.surface2, alignItems: "center", justifyContent: "center" }}>
+              <Text style={{ fontFamily: F.body700, fontSize: 12, color: p.sky }}>{initialsOf(client.name)}</Text>
             </View>
-          )
+            <Text style={{ flex: 1, fontFamily: F.body500, fontSize: 13, color: p.text }} numberOfLines={1}>
+              <Text style={{ fontFamily: F.body700 }}>{client.name}</Text>
+              {client.authorisedPerson ? <Text style={{ color: p.textMuted }}>{` · ${client.authorisedPerson}`}</Text> : null}
+            </Text>
+            <PillButton title="Change" tone="muted" onPress={() => setPicking(true)} style={{ minHeight: 40 }} />
+          </>
+        ) : (
+          <>
+            <Icon name="clients" size={20} color={p.sky} />
+            <Text style={{ flex: 1, fontFamily: F.body600, fontSize: 13, color: p.textMuted }}>Who is the client?</Text>
+            <PillButton title="Pick client" onPress={() => setPicking(true)} style={{ minHeight: 40 }} />
+            <PillButton title="+ Add" tone="muted" onPress={() => setAdding(true)} style={{ minHeight: 40 }} />
+          </>
         )}
-        {groundExtra.map((x, i) => {
-          const set = (patch: Partial<ExtraTransfer>) => setGroundExtra((prev) => prev.map((y, j) => (j === i ? { ...y, ...patch } : y)));
-          return (
-            <View key={`gx-${i}`} style={{ borderTopWidth: 1, borderTopColor: C.line, paddingTop: 10 }}>
-              <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                <T bold>Extra transfer {i + 1}</T>
-                <LinkText onPress={() => setGroundExtra((prev) => prev.filter((_, j) => j !== i))}>Remove</LinkText>
-              </View>
-              <Field label="Pick-up" value={x.pickup} onChangeText={(v) => set({ pickup: v })} />
-              <Field label="Drop-off" value={x.dropoff} onChangeText={(v) => set({ dropoff: v })} />
-              <Field label="When" value={x.when} onChangeText={(v) => set({ when: v })} placeholder="e.g. 6 Dec 19:00" />
-              <Chips options={VEHICLES} value={x.vehicle} onChange={(v) => set({ vehicle: v })} />
-            </View>
-          );
-        })}
-        <Button title="+ Add another transfer" small onPress={() => setGroundExtra((prev) => [...prev, { pickup: "", dropoff: "", when: "", vehicle: "Sedan" }])} style={{ alignSelf: "flex-start" }} />
-      </Box>
-      <Box title="Helicopter transfer">
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16, marginBottom: 8 }}>
-          {flightLegs.map((_, i) => (
-            <Checkbox key={i} checked={Boolean(heli[i]?.selected)} onChange={(v) => updateHeli(i, { selected: v, from: heli[i]?.from || flightLegs[i]?.to || "" })} label={`Leg ${i + 1}`} />
-          ))}
-        </View>
-        {[...heli.map((h, i) => ({ h, i, extra: false as const })), ...heliExtra.map((h, i) => ({ h, i, extra: true as const }))].map(({ h, i, extra }) => {
-          if (!extra && !h.selected) return null;
-          const set = (patch: Partial<HeliLeg & { when: string }>) => (extra ? setHeliExtra((prev) => prev.map((y, j) => (j === i ? { ...y, ...patch } : y))) : updateHeli(i, patch));
-          return (
-            <View key={`${extra ? "hx" : "h"}-${i}`} style={{ borderTopWidth: 1, borderTopColor: C.line, paddingTop: 10 }}>
-              <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                <T bold>{extra ? `Extra helicopter transfer ${i + 1}` : `Leg ${i + 1} · on arrival`}</T>
-                {extra ? <LinkText onPress={() => setHeliExtra((prev) => prev.filter((_, j) => j !== i))}>Remove</LinkText> : null}
-              </View>
-              <Field label="Passengers" value={h.passengers} placeholder={passengers} onChangeText={(v) => set({ passengers: v.replace(/[^0-9]/g, "") })} keyboardType="number-pad" />
-              <Select label="Helicopter type" value={h.type} onChange={(v) => set({ type: v })} options={opts(HELI_TYPES)} />
-              <Field label="From" value={h.from} onChangeText={(v) => set({ from: v })} />
-              <Field label="To" value={h.to} onChangeText={(v) => set({ to: v })} />
-              <Field label="Luggage" value={h.luggage} onChangeText={(v) => set({ luggage: v })} />
-              {extra ? <Field label="When" value={(h as any).when || ""} onChangeText={(v) => set({ when: v })} placeholder="e.g. 6 Dec 19:00" /> : null}
-            </View>
-          );
-        })}
-        <Button title="+ Add another helicopter transfer" small onPress={() => setHeliExtra((prev) => [...prev, { ...emptyHeli(), selected: true, when: "" }])} style={{ alignSelf: "flex-start" }} />
-      </Box>
-      <Checkbox checked={catering} onChange={setCatering} label="Catering" />
-      <Checkbox checked={deicing} onChange={setDeicing} label="De-icing protection" />
-      <Checkbox checked={meetAssist} onChange={setMeetAssist} label="Meet & assist at terminal" />
-      <Mu style={{ marginTop: 8 }}>No prices here: the desk prices each service in the quote.</Mu>
+      </View>
+      {clientError ? <ErrorBanner text={clientError} onRetry={() => loadClients()} /> : null}
+      <SegmentedControl
+        value={d.tripType}
+        onChange={setTrip}
+        options={[
+          { value: "one_way", label: "One way" },
+          { value: "round_trip", label: "Round trip" },
+          { value: "multi_leg", label: "Multi-leg" }
+        ]}
+      />
+      {d.tripType === "round_trip" ? (
+        <>
+          {routeCard(0, d.legs[0], "Outbound")}
+          {routeCard(1, flightLegs[1], `Return · ${d.legs[0].to || "—"} → ${d.legs[0].from || "—"}`)}
+        </>
+      ) : d.tripType === "multi_leg" ? (
+        <>
+          {d.legs.map((l, i) => routeCard(i, l, `Leg ${i + 1}`))}
+          <Button title="+ Add leg" variant="outline" onPress={() => set({ legs: [...d.legs, { ...emptyLeg(), from: d.legs[d.legs.length - 1].to }] })} />
+        </>
+      ) : (
+        routeCard(0, d.legs[0])
+      )}
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 10, paddingLeft: 16, paddingRight: 12, borderRadius: 20, backgroundColor: p.surface }}>
+        <Text style={{ fontFamily: F.body600, fontSize: 14, color: p.text }}>Passengers</Text>
+        <Stepper value={d.passengers} onChange={(v) => set({ passengers: v })} min={1} max={19} label="passenger" />
+      </View>
     </View>
   );
 
-  const ac = (i: number) => (aircraftMode === "same" ? aircraft[0] : aircraft[i]);
-  const step6 = (
-    <View>
-      <H2>Margin &amp; send</H2>
-      <Field label="Your margin %" value={marginPct} onChangeText={(v) => setMarginPct(v.replace(/[^0-9.]/g, "").slice(0, 5))} keyboardType="decimal-pad" />
-      <Mu style={{ marginBottom: 12 }}>
-        Up to {CURATOR_RATE_CAP} %, added on top of the net price. The client sees only the final price.
-        {Number(marginPct) > CURATOR_RATE_CAP ? `\nThe most you can set is ${CURATOR_RATE_CAP} %. Talk to the desk if this trip needs more.` : ""}
-      </Mu>
-      <Box>
-        <T>
-          <Text style={{ color: C.mute }}>Client: </Text>
-          {client?.name || "—"}
-        </T>
-        {flightLegs.map((l, i) => (
-          <T key={i}>
-            <Text style={{ color: C.mute }}>{`Leg ${i + 1}: `}</Text>
-            {`${l.from} → ${l.to} · ${dayShort(l.date)}${l.time ? ` ${l.time} LT` : ""} · ${ac(i)?.category || "any category"}${ac(i)?.model ? ` (${ac(i)?.model})` : ""}`}
-          </T>
-        ))}
-        {optionsWanted > 1 ? (
-          <T>
-            <Text style={{ color: C.mute }}>Options: </Text>
-            {Array.from({ length: optionsWanted }, (_, k) => `${"ABCD"[k]} ${k === 0 ? aircraft[0]?.category || "any" : optionCats[k] || "any"}`).join(" · ")}
-          </T>
-        ) : null}
-        <T>
-          <Text style={{ color: C.mute }}>Passengers: </Text>
-          {`${flightLegs.length > 1 ? flightLegs.map((_, i) => paxOfLeg(i) || "—").join(" / ") : passengers || "—"} · ${bagsText(bags) || "no luggage"}${Number(luggageWeight) > 0 ? ` · ≈ ${luggageWeight} kg` : ""}${
-            oversize ? ` · ${oversize}` : ""
-          }${hasPets ? ` · ${pets.length} pet${pets.length === 1 ? "" : "s"} (leg ${petLegIdx.map((i) => i + 1).join(", ")})` : ""}${hasWeapons ? ` · weapons (leg ${weaponLegIdx.map((i) => i + 1).join(", ")})` : ""}`}
-        </T>
-        <T>
-          <Text style={{ color: C.mute }}>Services: </Text>
-          {[
-            ground.some((g) => g.selected) || groundExtra.length ? "ground transport" : "",
-            heli.some((h) => h.selected) || heliExtra.length ? "helicopter" : "",
-            catering ? "catering" : "",
-            deicing ? "de-icing protection" : "",
-            meetAssist ? "meet & assist" : ""
-          ]
-            .filter(Boolean)
-            .join(", ") || "none"}
-        </T>
-      </Box>
-      <Field label="Note to the desk (optional)" value={notes} onChangeText={setNotes} multiline rows={3} />
-      <T>
-        This request uses <Text style={{ fontWeight: "700" }}>{`${tokenCost} token${tokenCost === 1 ? "" : "s"}`}</Text> (1 per leg).
-        {balance !== null ? ` Your balance: ${balance}.` : ""}
-      </T>
-      {practice ? (
-        <Notice tone="warn" style={{ marginTop: 10 }}>
-          <T>
-            Practice account: requests are not sent, and no tokens are used. <LinkText onPress={() => router.push("/documents")}>Sign the Curator agreement</LinkText>
-          </T>
-        </Notice>
-      ) : null}
-    </View>
-  );
-
-  const body = [step1, step2, step3, step4, step5, step6][step - 1];
-
-  return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: C.cream }} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={Platform.OS === "ios" ? 90 : 0}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, backgroundColor: C.white, borderBottomWidth: 1, borderBottomColor: C.line }} contentContainerStyle={{ padding: 10, gap: 8 }}>
-        {STEPS.map((label, i) => {
-          const n = i + 1;
-          const on = n === step;
-          const done = n < step;
+  /* ───────────── step 2 · Aircraft ───────────── */
+  const step2 = (
+    <View style={{ gap: 14 }}>
+      <Text style={{ fontFamily: F.body600, fontSize: 13, color: p.textMuted }}>Options for the client to compare</Text>
+      <View style={{ flexDirection: "row", gap: 6 }}>
+        {[1, 2, 3, 4].map((n) => {
+          const on = d.options.length === n;
           return (
-            <Pressable key={label} onPress={() => go(n)} style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999, backgroundColor: on ? C.nav : done ? C.greenTint : C.bg }}>
-              <Text style={{ fontWeight: "700", color: on ? C.white : done ? C.green : C.sub, fontSize: 12 }}>{done ? "✓" : n}</Text>
-              <Text style={{ color: on ? C.white : C.ink, fontSize: 13 }}>{label}</Text>
+            <Pressable
+              key={n}
+              onPress={() => setOptionCount(n)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: on }}
+              accessibilityLabel={`${n} option${n === 1 ? "" : "s"}`}
+              style={{ flex: 1, minHeight: 44, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: on ? p.gold : p.surface }}
+            >
+              <Text style={{ fontFamily: F.body700, fontSize: 13, color: on ? p.onGold : p.textMuted }}>{n}</Text>
             </Pressable>
           );
         })}
-      </ScrollView>
-      <ScrollView ref={scrollRef} style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 24 }} keyboardShouldPersistTaps="handled">
-        <Mu style={{ marginBottom: 8 }}>
-          {step === 1 ? "Pick an existing client; details fill in automatically." : `Step ${step} of 6${client ? ` · ${client.name}` : ""}`} ·{" "}
-          <LinkText onPress={() => router.push("/estimate")}>Price estimate</LinkText>
-        </Mu>
-        <Card>{body}</Card>
-        {error ? (
-          <Notice tone="bad">
-            <T style={{ color: C.red }}>
-              {error} {needTokens ? <LinkText onPress={() => router.push("/tokens")}>Buy tokens</LinkText> : null}
-            </T>
-          </Notice>
-        ) : null}
-      </ScrollView>
-      <View style={{ flexDirection: "row", justifyContent: "space-between", padding: 12, paddingBottom: 12 + insets.bottom, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.white, gap: 10 }}>
-        {step > 1 ? <Button title="Back" onPress={() => go(step - 1)} /> : <View />}
-        {step < 6 ? (
-          <Button title={`Continue to ${step + 1}`} variant="primary" onPress={() => go(step + 1)} />
-        ) : (
-          <Button title={sending ? "Sending…" : `Send request · ${tokenCost} token${tokenCost === 1 ? "" : "s"}`} variant="gold" onPress={submit} disabled={sending || practice} />
-        )}
       </View>
+      {d.options.map((o, i) => {
+        const sel = CATEGORIES.indexOf(o.category);
+        return (
+          <View key={i} style={{ borderRadius: 22, backgroundColor: p.surface, padding: 14, gap: 10 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+              <LinearGradient colors={[p.gold, p.amber]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ width: 30, height: 30, borderRadius: 10, alignItems: "center", justifyContent: "center" }}>
+                <Text style={{ fontFamily: F.sora700, fontSize: 14, color: p.onGold }}>{"ABCD"[i]}</Text>
+              </LinearGradient>
+              <Text style={{ fontFamily: F.body700, fontSize: 14, color: p.text }}>Option {"ABCD"[i]}</Text>
+              <Text style={{ marginLeft: "auto", fontFamily: F.body500, fontSize: 12, color: p.textMuted }}>{o.exact ? `${o.category} only` : `${o.category} or larger`}</Text>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {CATEGORIES.map((c, j) => {
+                const on = j === sel;
+                const also = !o.exact && j > sel;
+                const sub = on ? (o.exact ? "Only" : "Minimum") : also ? "Also OK" : "";
+                const inner = (
+                  <>
+                    <Icon name="plane" size={20} color={on ? p.onGold : also ? p.goldText : p.textMuted} />
+                    <Text style={{ fontFamily: F.body700, fontSize: 12, marginTop: 4, color: on ? p.onGold : also ? p.goldText : p.textMuted }}>{c}</Text>
+                    <Text style={{ fontFamily: F.body700, fontSize: 10, minHeight: 13, opacity: 0.85, color: on ? p.onGold : also ? p.goldText : p.textMuted }}>{sub}</Text>
+                  </>
+                );
+                return (
+                  <Pressable key={c} onPress={() => updateOption(i, { category: c })} accessibilityRole="radio" accessibilityState={{ selected: on }} accessibilityLabel={`${c}${sub ? `, ${sub}` : ""}`}>
+                    {on ? (
+                      <LinearGradient colors={[p.gold, p.amber]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ minWidth: 96, padding: 10, paddingHorizontal: 12, borderRadius: 16 }}>
+                        {inner}
+                      </LinearGradient>
+                    ) : (
+                      <View
+                        style={{
+                          minWidth: 96,
+                          padding: 10,
+                          paddingHorizontal: 12,
+                          borderRadius: 16,
+                          backgroundColor: also ? alpha(p.gold, 0.12) : p.background,
+                          borderWidth: 1,
+                          borderColor: also ? alpha(p.gold, 0.45) : p.divider
+                        }}
+                      >
+                        {inner}
+                      </View>
+                    )}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+            <View style={{ flexDirection: "row", gap: 4, padding: 4, borderRadius: 12, backgroundColor: p.background }} accessibilityRole="radiogroup">
+              {[
+                { label: "Minimum", exact: false },
+                { label: "This category only", exact: true }
+              ].map((m) => (
+                <Pressable
+                  key={m.label}
+                  onPress={() => updateOption(i, { exact: m.exact })}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: o.exact === m.exact }}
+                  style={{ flex: 1, minHeight: 38, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: o.exact === m.exact ? p.surface2 : "transparent" }}
+                >
+                  <Text style={{ fontFamily: F.body700, fontSize: 12, color: o.exact === m.exact ? p.text : p.textMuted }}>{m.label}</Text>
+                </Pressable>
+              ))}
+            </View>
+            {d.showModel ? (
+              <Field value={o.model} onChangeText={(v) => updateOption(i, { model: v })} placeholder={`Preferred model for option ${"ABCD"[i]} (optional)`} style={{ marginBottom: 0 }} />
+            ) : null}
+          </View>
+        );
+      })}
+      {!d.showModel ? (
+        <Pressable onPress={() => set({ showModel: true })} accessibilityRole="button" style={{ minHeight: 52, borderRadius: 18, borderWidth: 1.5, borderStyle: "dashed", borderColor: p.divider, alignItems: "center", justifyContent: "center" }}>
+          <Text style={{ fontFamily: F.body600, fontSize: 13, color: p.textMuted }}>+ Preferred model</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+
+  /* ───────────── step 3 · Luggage and extras ───────────── */
+  const tile = (on: boolean) => ({
+    flex: 1,
+    minHeight: 56,
+    borderRadius: 18,
+    alignItems: "center" as const,
+    justifyContent: "center" as const,
+    borderWidth: 1.5,
+    borderColor: on ? p.sky : p.divider,
+    backgroundColor: on ? alpha(p.sky, 0.16) : p.surface
+  });
+  const step3 = (
+    <View style={{ gap: 14 }}>
+      <Text style={[TY.section, { color: p.text }]}>Luggage</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        {BAGS.map((b) => (
+          <View key={b.key} style={{ width: "48.5%", borderRadius: 20, backgroundColor: p.surface, padding: 12, gap: 10 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Icon name="bag" size={22} color={p.sky} />
+              <Text style={{ fontFamily: F.body700, fontSize: 13, color: p.text, flexShrink: 1 }}>{b.label}</Text>
+            </View>
+            <Stepper value={d.bags[b.key]} onChange={(v) => set({ bags: { ...d.bags, [b.key]: v } })} max={40} label={b.label.toLowerCase()} size={22} plusTone="soft" />
+          </View>
+        ))}
+      </View>
+      <Text style={[TY.section, { color: p.text, marginTop: 4 }]}>On board</Text>
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        <Pressable onPress={() => set({ pets: !d.pets })} accessibilityRole="switch" accessibilityState={{ checked: d.pets }} style={tile(d.pets)}>
+          <Text style={{ fontFamily: F.body700, fontSize: 14, color: d.pets ? p.sky : p.textMuted }}>Pets</Text>
+        </Pressable>
+        <Pressable onPress={() => set({ weapons: !d.weapons })} accessibilityRole="switch" accessibilityState={{ checked: d.weapons }} style={tile(d.weapons)}>
+          <Text style={{ fontFamily: F.body700, fontSize: 14, color: d.weapons ? p.sky : p.textMuted }}>Weapons</Text>
+        </Pressable>
+      </View>
+      {d.pets ? (
+        <Rise>
+          <View style={{ borderRadius: 18, backgroundColor: p.surface, padding: 14, gap: 4 }}>
+            <Select label="Pet" value={d.petDetails.species} onChange={(v) => set({ petDetails: { ...d.petDetails, species: v } })} options={["Dog", "Cat", "Bird", "Other"].map((x) => ({ label: x, value: x }))} />
+            <Select label="Travels" value={d.petDetails.travels} onChange={(v) => set({ petDetails: { ...d.petDetails, travels: v } })} options={["In cabin", "Carrier", "Hold"].map((x) => ({ label: x, value: x }))} />
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <Text style={{ fontFamily: F.body600, fontSize: 13, color: p.text }}>How many</Text>
+              <Stepper value={d.petDetails.count} onChange={(v) => set({ petDetails: { ...d.petDetails, count: v } })} min={1} max={6} label="pet" size={20} plusTone="soft" />
+            </View>
+          </View>
+        </Rise>
+      ) : null}
+      {d.weapons ? (
+        <Rise>
+          <View style={{ borderRadius: 18, backgroundColor: p.surface, padding: 14 }}>
+            <Field label="Weapon type" value={d.weaponDetails.type} onChangeText={(v) => set({ weaponDetails: { ...d.weaponDetails, type: v } })} placeholder="e.g. Hunting rifle" />
+            <Field label="Permit number (optional)" value={d.weaponDetails.permit} onChangeText={(v) => set({ weaponDetails: { ...d.weaponDetails, permit: v } })} />
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <Text style={{ fontFamily: F.body600, fontSize: 13, color: p.text }}>How many</Text>
+              <Stepper value={d.weaponDetails.count} onChange={(v) => set({ weaponDetails: { ...d.weaponDetails, count: v } })} min={1} max={10} label="weapon" size={20} plusTone="soft" />
+            </View>
+            <Mu style={{ marginTop: 8 }}>The desk arranges the declarations with the operator and the airports.</Mu>
+          </View>
+        </Rise>
+      ) : null}
+      <Text style={[TY.section, { color: p.text, marginTop: 4 }]}>Services</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        {SERVICES.map((sv) => {
+          const on = d.services.includes(sv);
+          return <Chip key={sv} label={sv} on={on} onPress={() => set({ services: on ? d.services.filter((x) => x !== sv) : [...d.services, sv] })} />;
+        })}
+      </View>
+      {d.services.length ? <Mu>Services carry no Curator mark-up. Add pick-up addresses or wishes in the note on the last step.</Mu> : null}
+    </View>
+  );
+
+  /* ───────────── step 4 · Mark-up and send ───────────── */
+  const step4 = (
+    <View style={{ gap: 14 }}>
+      <LinearGradient colors={[p.heroFrom, p.scheme === "dark" ? "#101830" : p.heroTo]} start={{ x: 0, y: 0 }} end={{ x: 0.4, y: 1 }} style={{ borderRadius: 24, padding: 18, gap: 12, borderWidth: p.scheme === "light" ? 1 : 0, borderColor: p.border }}>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" }}>
+          <Text style={[TY.label, { color: p.textMuted }]}>Your mark-up</Text>
+          <Text style={{ fontFamily: F.sora700, fontSize: 40, color: p.goldText }}>{d.markup % 1 ? d.markup.toFixed(1) : d.markup}%</Text>
+        </View>
+        <MarkupSlider value={d.markup} onChange={(v) => set({ markup: v })} />
+        <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+          <Text style={{ fontFamily: F.body500, fontSize: 11, color: p.textMuted }}>0%</Text>
+          <Text style={{ fontFamily: F.body500, fontSize: 11, color: p.textMuted }}>Max {CURATOR_RATE_CAP}%</Text>
+        </View>
+      </LinearGradient>
+
+      <View style={{ borderRadius: 22, backgroundColor: p.surface, overflow: "hidden" }}>
+        <View style={{ paddingVertical: 14, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text style={{ fontFamily: F.sora700, fontSize: 22, color: p.text }}>{flightLegs[0]?.from || "—"}</Text>
+          <Text style={{ fontSize: 14, color: p.gold }}>{d.tripType === "round_trip" ? "⇄" : "✈"}</Text>
+          <Text style={{ fontFamily: F.sora700, fontSize: 22, color: p.text }}>{d.tripType === "multi_leg" ? flightLegs[flightLegs.length - 1]?.to : flightLegs[0]?.to || "—"}</Text>
+          <Text style={{ marginLeft: "auto", fontFamily: F.body600, fontSize: 12, color: p.textMuted }}>
+            {flightLegs[0]?.date ? dayShort(flightLegs[0].date) : ""}
+            {flightLegs[0]?.time ? ` · ${flightLegs[0].time}` : ""}
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", borderTopWidth: 1, borderStyle: "dashed", borderTopColor: p.divider }}>
+          {[
+            ["Client", client?.name || "—"],
+            ["Passengers", `${d.passengers} · ${plural(bagTotal, "bag")}`],
+            ["Options", d.options.map((o) => `${o.category}${o.exact ? "" : "+"}`).join(" · ")],
+            ["Services", d.services.length ? d.services.join(", ") : "None"]
+          ].map(([k, v]) => (
+            <View key={k} style={{ width: "50%", paddingVertical: 10, paddingHorizontal: 16 }}>
+              <Text style={{ fontFamily: F.body500, fontSize: 11, color: p.textMuted }}>{k}</Text>
+              <Text style={{ fontFamily: F.body600, fontSize: 13, color: p.text, marginTop: 2 }} numberOfLines={2}>
+                {v}
+              </Text>
+            </View>
+          ))}
+        </View>
+      </View>
+
+      <EstimateCard draft={d} flightLegs={flightLegs} bagTotal={bagTotal} />
+
+      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10, paddingHorizontal: 14, paddingVertical: 4, minHeight: 52, borderRadius: 16, backgroundColor: p.surface }}>
+        <View style={{ paddingTop: 16 }}>
+          <Icon name="message" size={18} color={p.textMuted} />
+        </View>
+        <TextInput
+          value={d.note}
+          onChangeText={(v) => set({ note: v })}
+          placeholder="Note to the desk"
+          placeholderTextColor={p.textMuted}
+          multiline
+          accessibilityLabel="Note to the desk"
+          style={{ flex: 1, minHeight: 44, maxHeight: 140, paddingTop: 14, paddingBottom: 10, fontFamily: F.body500, fontSize: 14, color: p.text }}
+        />
+      </View>
+      {me && !me.agreementSigned ? (
+        <ErrorBanner text="Sign your Curator agreement and acknowledge the code of conduct before your first request." onRetry={undefined} />
+      ) : null}
+      {me && me.agreementSigned && me.tokens < tokenCost ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <Mu style={{ flex: 1 }}>{`You have ${plural(me.tokens, "token")}; this request needs ${tokenCost}.`}</Mu>
+          <PillButton title="Buy tokens" onPress={() => router.push("/wallet")} />
+        </View>
+      ) : null}
+    </View>
+  );
+
+  const stepView = [step1, step2, step3, step4][step - 1];
+  const blocked = Boolean(me && !me.agreementSigned);
+
+  return (
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: p.background }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <ScrollView ref={scrollRef} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingTop: insets.top + 12, paddingHorizontal: 20, paddingBottom: 130 + insets.bottom, gap: 16 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+          <IconButton icon="close" label="Close" onPress={close} />
+          <View style={{ flex: 1 }}>
+            <Text style={[TY.label, { color: p.textMuted, letterSpacing: 1.6 }]}>New request · {step} of 4</Text>
+            <Text style={[TY.heading, { color: p.text, marginTop: 2 }]} accessibilityRole="header">
+              {TITLES[step - 1]}
+            </Text>
+          </View>
+          <View style={{ height: 32, paddingHorizontal: 10, borderRadius: 16, backgroundColor: alpha(p.gold, 0.14), justifyContent: "center" }} accessibilityLabel={`Costs ${plural(tokenCost, "token")}`}>
+            <Text style={{ fontFamily: F.mono700, fontSize: 12, color: p.goldText }}>{plural(tokenCost, "token")}</Text>
+          </View>
+        </View>
+        <ProgressSteps count={4} current={step} />
+        {restored && step === 1 ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <Mu style={{ flex: 1 }}>Your draft is back where you left it.</Mu>
+            <PillButton
+              title="Start over"
+              tone="muted"
+              onPress={() => {
+                setD(blank());
+                setRestored(false);
+                clearDraft();
+              }}
+            />
+          </View>
+        ) : null}
+        {error ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, padding: 12, borderRadius: 16, backgroundColor: alpha(p.amber, 0.14) }} accessibilityRole="alert">
+            <Icon name="alert" size={18} color={p.amber} strokeWidth={2} />
+            <Text style={{ flex: 1, fontFamily: F.body600, fontSize: 13, color: p.text }}>{error}</Text>
+            {needTokens ? <PillButton title="Buy tokens" onPress={() => router.push("/wallet")} /> : null}
+            {blocked && step === 4 ? <PillButton title="Sign" onPress={() => router.push("/profile?tab=documents")} /> : null}
+          </View>
+        ) : null}
+        <Rise key={step}>{stepView}</Rise>
+      </ScrollView>
+
+      <LinearGradient
+        pointerEvents="box-none"
+        colors={[alpha(p.background, 0), p.background]}
+        locations={[0, 0.3]}
+        style={{ position: "absolute", left: 0, right: 0, bottom: 0, paddingTop: 14, paddingHorizontal: 20, paddingBottom: 14 + insets.bottom, flexDirection: "row", gap: 10 }}
+      >
+        {step > 1 ? (
+          <Pressable
+            onPress={() => go(step - 1)}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+            style={{ width: 56, height: 56, borderRadius: 20, borderWidth: 1, borderColor: alpha(p.text, 0.12), backgroundColor: p.surface, alignItems: "center", justifyContent: "center" }}
+          >
+            <Icon name="back" size={20} color={p.text} strokeWidth={2.2} />
+          </Pressable>
+        ) : null}
+        {step < 4 ? (
+          <GradientButton title="Continue" icon="arrow" onPress={() => go(step + 1)} style={{ flex: 1 }} />
+        ) : blocked ? (
+          <GradientButton title="Sign the agreement first" onPress={() => router.push("/profile?tab=documents")} style={{ flex: 1 }} />
+        ) : (
+          <GradientButton title={sending ? "Sending…" : `Send request · ${plural(tokenCost, "token")}`} icon="plane" glow onPress={submit} disabled={sending} busy={sending} style={{ flex: 1 }} />
+        )}
+      </LinearGradient>
+
+      <AirportSearchSheet
+        visible={Boolean(airport)}
+        title={airport?.side === "to" ? "Where to? City or ICAO" : "Where from? City or ICAO"}
+        onClose={() => setAirport(null)}
+        onPick={(icao) => {
+          if (!airport) return;
+          if (d.tripType === "round_trip" && airport.leg === 1) {
+            // The return leg mirrors the outbound
+            updateLeg(0, airport.side === "from" ? { to: icao } : { from: icao });
+          } else updateLeg(airport.leg, { [airport.side]: icao } as Partial<Leg>);
+        }}
+      />
+      <ClientPicker
+        visible={picking}
+        clients={clients}
+        selected={d.clientId}
+        onClose={() => setPicking(false)}
+        onPick={(id) => {
+          set({ clientId: id });
+          setPicking(false);
+        }}
+        onAdd={() => {
+          setPicking(false);
+          setAdding(true);
+        }}
+      />
       <AddClientSheet
         visible={adding}
         onClose={() => setAdding(false)}
@@ -831,3 +799,212 @@ export default function NewRequest() {
   );
 }
 
+/** Opened from an estimate, a client page or "Request again" with details in the link. */
+function fromParams(params: Record<string, string>): Draft {
+  const d = blank();
+  if (params.client) d.clientId = String(params.client);
+  const cat = CAT_FROM_KEY[String(params.category || "").toLowerCase()];
+  if (cat) d.options = [{ category: cat, exact: false, model: "" }];
+  if (params.pax && Number(params.pax) > 0) d.passengers = Math.min(19, Number(params.pax));
+  if (params.legs) {
+    try {
+      const parsed = JSON.parse(String(params.legs));
+      if (Array.isArray(parsed) && parsed.length) {
+        d.tripType = parsed.length > 1 ? "multi_leg" : "one_way";
+        d.legs = parsed.map((l: any) => ({ ...emptyLeg(), from: String(l.from || "").toUpperCase(), to: String(l.to || "").toUpperCase(), date: String(l.date || ""), time: String(l.time || "") }));
+        if (d.legs.length === 1) d.tripType = "one_way";
+        return d;
+      }
+    } catch {
+      /* ignore a broken link */
+    }
+  }
+  if (params.from || params.to) {
+    d.legs = [{ ...emptyLeg(), from: String(params.from || "").toUpperCase(), to: String(params.to || "").toUpperCase(), date: String(params.date || ""), time: String(params.time || "") }];
+    d.tripType = params.trip === "return" || params.trip === "round_trip" ? "round_trip" : "one_way";
+  }
+  return d;
+}
+
+/** Mark-up slider 0–12 % in 0.5 steps (drag, tap, or screen-reader increment / decrement). */
+function MarkupSlider({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  const { p } = useTheme();
+  const [w, setW] = useState(0);
+  const wRef = useRef(0);
+  const toValue = (x: number) => Math.round(Math.max(0, Math.min(1, x / Math.max(1, wRef.current))) * CURATOR_RATE_CAP * 2) / 2;
+  const pan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (e) => onChange(toValue(e.nativeEvent.locationX)),
+      onPanResponderMove: (e) => onChange(toValue(e.nativeEvent.locationX))
+    })
+  ).current;
+  const pct = value / CURATOR_RATE_CAP;
+  return (
+    <View
+      onLayout={(e) => {
+        setW(e.nativeEvent.layout.width);
+        wRef.current = e.nativeEvent.layout.width;
+      }}
+      style={{ height: 44, justifyContent: "center" }}
+      accessible
+      accessibilityRole="adjustable"
+      accessibilityLabel="Mark-up percentage"
+      accessibilityValue={{ min: 0, max: CURATOR_RATE_CAP, now: value, text: `${value} percent` }}
+      accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+      onAccessibilityAction={(e) => onChange(Math.max(0, Math.min(CURATOR_RATE_CAP, value + (e.nativeEvent.actionName === "increment" ? 0.5 : -0.5))))}
+      {...pan.panHandlers}
+    >
+      <View pointerEvents="none" style={{ height: 8, borderRadius: 4, backgroundColor: p.track, overflow: "hidden" }}>
+        <LinearGradient colors={[p.gold, p.amber]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={{ width: `${pct * 100}%`, height: 8 }} />
+      </View>
+      <View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          left: Math.max(0, pct * w - 15),
+          width: 30,
+          height: 30,
+          borderRadius: 15,
+          backgroundColor: "#F4F1EA",
+          borderWidth: 4,
+          borderColor: p.gold,
+          shadowColor: "#000",
+          shadowOpacity: 0.4,
+          shadowRadius: 6,
+          shadowOffset: { width: 0, height: 4 },
+          elevation: 4
+        }}
+      />
+    </View>
+  );
+}
+
+/** Estimated client price per option; recalculated when any detail changes. Free, no token. */
+function EstimateCard({ draft: d, flightLegs, bagTotal }: { draft: Draft; flightLegs: Leg[]; bagTotal: number }) {
+  const { p } = useTheme();
+  const motion = useMotion();
+  const [rows, setRows] = useState<OptionEstimate[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const key = JSON.stringify([flightLegs.map((l) => [l.from, l.to, l.date, l.time]), d.tripType, d.passengers, d.options, d.bags, d.pets, d.weapons, d.services, d.markup]);
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    const t = setTimeout(() => {
+      backendEstimate
+        .estimate({
+          legs: flightLegs,
+          tripType: d.tripType,
+          passengers: d.passengers,
+          options: d.options.map((o) => ({ category: o.category, key: CAT_KEY[o.category], exact: o.exact })),
+          bags: d.bags,
+          pets: d.pets,
+          weapons: d.weapons,
+          services: d.services,
+          markupPct: d.markup
+        })
+        .then((r) => alive && setRows(r))
+        .catch(() => alive && setRows(null))
+        .finally(() => alive && setLoading(false));
+    }, 350);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  const basis = [
+    flightLegs.length ? `${flightLegs[0].from} → ${flightLegs[flightLegs.length - 1].to}${d.tripType === "round_trip" ? " return" : ""}` : "",
+    `${d.passengers} pax`,
+    plural(bagTotal, "bag"),
+    d.pets ? "pets" : "",
+    d.weapons ? "weapons" : "",
+    ...d.services,
+    `${d.markup}% mark-up`
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <View style={{ borderRadius: 22, backgroundColor: p.surface, borderWidth: 1, borderStyle: "dashed", borderColor: alpha(p.sky, 0.45), padding: 16, gap: 10, overflow: "hidden" }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+        <Text style={{ fontFamily: F.body600, fontSize: 11, letterSpacing: 1.3, textTransform: "uppercase", color: p.sky }}>Estimated client price</Text>
+        <Text style={{ fontFamily: F.body700, fontSize: 11, color: p.textMuted }}>Free · no token</Text>
+      </View>
+      {d.options.map((o, i) => {
+        const r = rows?.[i];
+        const text = r && r.low !== null ? (r.high !== null && r.high !== r.low ? `${money(r.low, r.currency)}–${money(r.high, r.currency).replace(/^[^\d]+/, "")}` : money(r.low, r.currency)) : "[RANGE]";
+        return (
+          <View key={i} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <View style={{ width: 26, height: 26, borderRadius: 8, backgroundColor: p.surface2, alignItems: "center", justifyContent: "center" }}>
+              <Text style={{ fontFamily: F.sora700, fontSize: 12, color: p.goldText }}>{"ABCD"[i]}</Text>
+            </View>
+            <Text style={{ flex: 1, fontFamily: F.body500, fontSize: 13, color: p.textMuted }}>{o.exact ? `${o.category} only` : `${o.category} or larger`}</Text>
+            <Text style={{ fontFamily: F.sora700, fontSize: 16, color: p.text, opacity: loading && motion ? 0.5 : 1 }}>{text}</Text>
+          </View>
+        );
+      })}
+      <Text style={{ fontFamily: F.body500, fontSize: 11, color: p.textMuted, borderTopWidth: 1, borderTopColor: p.border, paddingTop: 8 }}>Based on {basis}</Text>
+    </View>
+  );
+}
+
+/** Pick a client: search and a list; Add client as a button (no text links). */
+function ClientPicker({
+  visible,
+  clients,
+  selected,
+  onClose,
+  onPick,
+  onAdd
+}: {
+  visible: boolean;
+  clients: CuratorClient[] | null;
+  selected: string;
+  onClose: () => void;
+  onPick: (id: string) => void;
+  onAdd: () => void;
+}) {
+  const { p } = useTheme();
+  const [q, setQ] = useState("");
+  const list = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    return (clients || []).filter((c) => !t || [c.name, c.authorisedPerson, c.assistant, c.email].some((v) => String(v || "").toLowerCase().includes(t)));
+  }, [clients, q]);
+  return (
+    <Sheet visible={visible} title="Who is the client?" onClose={onClose} full scroll={false}>
+      <SearchInput value={q} onChangeText={setQ} placeholder="Name, owner or email" style={{ marginBottom: 10 }} />
+      <Button title="+ Add a new client" variant="outline" onPress={onAdd} full style={{ marginBottom: 10 }} />
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 6, paddingBottom: 20 }}>
+        {!clients ? <Skeleton rows={3} height={60} /> : null}
+        {clients && list.length === 0 ? <Mu style={{ padding: 8 }}>{q ? "No client matches." : "You have no clients yet."}</Mu> : null}
+        {list.map((c) => {
+          const on = c.id === selected;
+          return (
+            <Pressable
+              key={c.id}
+              onPress={() => onPick(c.id)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: on }}
+              style={{ minHeight: 60, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 12, borderRadius: 16, backgroundColor: on ? alpha(p.gold, 0.16) : p.surface }}
+            >
+              <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: p.surface2, alignItems: "center", justifyContent: "center" }}>
+                <Text style={{ fontFamily: F.body700, fontSize: 12, color: p.sky }}>{initialsOf(c.name)}</Text>
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={{ fontFamily: F.body700, fontSize: 14, color: p.text }} numberOfLines={1}>
+                  {c.name}
+                </Text>
+                <Text style={{ fontFamily: F.body500, fontSize: 12, color: p.textMuted }} numberOfLines={1}>
+                  {[c.authorisedPerson, c.email].filter(Boolean).join(" · ")}
+                </Text>
+              </View>
+              {on ? <Icon name="check" size={18} color={p.gold} strokeWidth={2.4} /> : null}
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+    </Sheet>
+  );
+}

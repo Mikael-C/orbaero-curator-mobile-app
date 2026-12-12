@@ -1,3 +1,4 @@
+import { useTheme } from "@/theme/ThemeProvider";
 import React, { useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
@@ -37,6 +38,7 @@ const emptyLeg = (date = ""): EstimateLeg => ({ from: "", fromAp: null, to: "", 
 
 /** Price estimate (web: AgentPriceEstimateView): a client price from public market data, no tokens used. */
 export default function Estimate() {
+  useTheme();
   const params = useLocalSearchParams<Record<string, string>>();
   const today = todayIso();
   const [legs, setLegs] = useState<EstimateLeg[]>(() => [

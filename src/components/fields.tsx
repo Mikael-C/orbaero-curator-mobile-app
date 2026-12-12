@@ -5,7 +5,10 @@ import { Field, Label, Mu, Sheet, T, s } from "./ui";
 import { C } from "./theme";
 import { joinName, splitFullName, type NameParts } from "@/lib/format";
 import { NATIONALITIES, searchNationalities } from "@/lib/nationalities";
-import { airportByIcao, airportLabel, loadAirportDirectory, searchAirports, type Airport } from "@/lib/airports";
+import { airportByIcao, airportLabel, loadAirportDirectory, type Airport } from "@/lib/airports";
+import { useTheme } from "@/theme/ThemeProvider";
+import { Icon } from "./icons";
+import { AirportSearchSheet } from "./sheets";
 
 /** First, middle (optional) and last name, joined into one full name (the web portal's NameFields) */
 export function NameFields({
@@ -78,7 +81,7 @@ export function NationalityField({ label = "Nationality", value, onChange, error
   );
 }
 
-/** Airport picker: type a city, name or code; shows "Lagos (DNMM)" (the web portal's CuratorAirportInput) */
+/** Airport picker: shows "Lagos (DNMM)"; tapping opens the full-screen airport search with the input at the top. */
 export function AirportField({
   label,
   value,
@@ -92,75 +95,23 @@ export function AirportField({
   placeholder?: string;
   error?: boolean;
 }) {
+  const { p } = useTheme();
   const [open, setOpen] = useState(false);
-  const [q, setQ] = useState("");
-  const [results, setResults] = useState<Airport[]>([]);
-  const [busy, setBusy] = useState(false);
-  const seqRef = useRef(0);
   useEffect(() => {
     loadAirportDirectory();
   }, []);
-  useEffect(() => {
-    if (!open) return;
-    const n = ++seqRef.current;
-    if (q.trim().length < 2) {
-      setResults([]);
-      return;
-    }
-    setBusy(true);
-    const t = setTimeout(() => {
-      searchAirports(q, 12)
-        .then((r) => n === seqRef.current && setResults(r))
-        .finally(() => n === seqRef.current && setBusy(false));
-    }, 200);
-    return () => clearTimeout(t);
-  }, [q, open]);
   const known = airportByIcao(value);
   const shown = known ? airportLabel(known) : value;
-  const typedCode = q.trim().toUpperCase();
   return (
     <View style={{ marginBottom: 12 }}>
       {label ? <Label>{label}</Label> : null}
-      <Pressable onPress={() => setOpen(true)} style={[s.input, s.selectBox, error && s.inputErr]}>
-        <Text style={[s.t, !shown && { color: C.mute }, { flex: 1 }]} numberOfLines={1}>
+      <Pressable onPress={() => setOpen(true)} style={[s.input, s.selectBox, error && s.inputErr]} accessibilityRole="button" accessibilityLabel={`${label || "Airport"}: ${shown || "not chosen"}`}>
+        <Text style={[s.t, !shown && { color: p.textMuted }, { flex: 1 }]} numberOfLines={1}>
           {shown || placeholder}
         </Text>
-        <Text style={{ color: C.mute }}>✈</Text>
+        <Icon name="plane" size={16} color={p.gold} />
       </Pressable>
-      <Sheet visible={open} title={label || "Airport"} onClose={() => setOpen(false)}>
-        <Field value={q} onChangeText={setQ} placeholder="Type a city, airport or code" autoCapitalize="none" autoFocus />
-        {busy ? <ActivityIndicator color={C.gold} style={{ marginVertical: 8 }} /> : null}
-        {results.map((a) => (
-          <Pressable
-            key={a.icao}
-            onPress={() => {
-              onChange(a.icao, a);
-              setOpen(false);
-              setQ("");
-            }}
-            style={({ pressed }) => [s.option, { flexDirection: "row", justifyContent: "space-between", gap: 10 }, pressed && { opacity: 0.6 }]}
-          >
-            <View style={{ flex: 1 }}>
-              <T numberOfLines={1}>{a.city || a.name}</T>
-              <Mu numberOfLines={1}>{[a.name, a.country].filter(Boolean).join(" · ")}</Mu>
-            </View>
-            <Text style={[s.mono, { color: C.gold, fontWeight: "600" }]}>{a.icao}</Text>
-          </Pressable>
-        ))}
-        {!busy && q.trim().length >= 2 && results.length === 0 ? <Mu style={{ paddingVertical: 8 }}>No airport found.</Mu> : null}
-        {/^[A-Z0-9]{4}$/.test(typedCode) && !results.some((a) => a.icao === typedCode) ? (
-          <Pressable
-            onPress={() => {
-              onChange(typedCode);
-              setOpen(false);
-              setQ("");
-            }}
-            style={s.option}
-          >
-            <T>Use the code {typedCode}</T>
-          </Pressable>
-        ) : null}
-      </Sheet>
+      <AirportSearchSheet visible={open} title={label ? `${label}: city or ICAO` : "City or ICAO"} onClose={() => setOpen(false)} onPick={(icao, a) => onChange(icao, a)} />
     </View>
   );
 }

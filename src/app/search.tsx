@@ -1,3 +1,4 @@
+import { useTheme } from "@/theme/ThemeProvider";
 import React, { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { api } from "@/lib/api";
@@ -15,6 +16,7 @@ type Group = { core: string; exact: boolean; items: { type: string; ref: string;
 
 /** Search by reference (web: GlobalSearch): every record of a trip, grouped by its code. */
 export default function Search() {
+  useTheme();
   const [q, setQ] = useState("");
   const [groups, setGroups] = useState<Group[]>([]);
   const [busy, setBusy] = useState(false);

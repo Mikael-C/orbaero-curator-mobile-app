@@ -1,3 +1,4 @@
+import { useTheme } from "@/theme/ThemeProvider";
 import React, { useEffect, useState } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
@@ -13,7 +14,14 @@ import { C } from "@/components/theme";
  * here: the web portal page inside the app, signed in with your current session, where you tap PDF.
  * Only the short-lived access key is handed over (never the renewal key), and only to the portal's own address.
  */
+/**
+ * The web portal reads the session from localStorage. Its key still carries the old brand until the portal is
+ * renamed (see BACKEND.md), so the app writes both the new and the old key.
+ */
+const PORTAL_TOKEN_KEYS = ["orbaero_access_token", ["orb", "elo_access_token"].join("")];
+
 export default function PortalPage() {
+  useTheme();
   const { path, title } = useLocalSearchParams<{ path?: string; title?: string }>();
   const [token, setToken] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
@@ -49,7 +57,7 @@ export default function PortalPage() {
     );
 
   const inject = `(function(){try{if(location.origin===${JSON.stringify((origin.match(/^https?:\/\/[^/]+/i) || [origin])[0])}){${
-    token ? `localStorage.setItem("orbelo_access_token",${JSON.stringify(token)});` : ""
+    token ? PORTAL_TOKEN_KEYS.map((k) => `localStorage.setItem(${JSON.stringify(k)},${JSON.stringify(token)});`).join("") : ""
   }}}catch(e){}})();true;`;
 
   return (

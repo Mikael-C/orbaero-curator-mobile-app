@@ -15,10 +15,32 @@ export const parseRef = (s: string): Ref | null => {
 };
 
 const SYMBOL: Record<string, string> = { EUR: "€", USD: "$", GBP: "£", CHF: "CHF" };
-export const money = (n: number | null | undefined, currency = "EUR", decimals = 0) =>
-  n === null || n === undefined || Number.isNaN(Number(n))
-    ? "—"
-    : `${SYMBOL[currency] || currency} ${Number(n).toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
+/** "€13,450" (symbols sit against the amount; codes such as CHF keep a space) */
+export const money = (n: number | null | undefined, currency = "EUR", decimals = 0) => {
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return "—";
+  const sym = SYMBOL[currency] || currency;
+  const num = Math.abs(Number(n)).toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  return `${Number(n) < 0 ? "−" : ""}${sym}${sym.length > 1 ? " " : ""}${num}`;
+};
+
+/** "€12.2k" for compact places such as the quote journey */
+export const moneyShort = (n: number | null | undefined, currency = "EUR") => {
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return "—";
+  const v = Number(n);
+  const sym = SYMBOL[currency] || currency;
+  return Math.abs(v) >= 1000 ? `${sym}${(v / 1000).toFixed(1)}k` : `${sym}${Math.round(v)}`;
+};
+
+/** Card price = bank transfer price + 3 %, rounded up to the next 100 (business rules › Payment). */
+export const cardPriceOf = (transfer: number) => Math.ceil((Number(transfer) * 1.03) / 100) * 100;
+
+/** Token prices (business rules): used when the server does not send its own list. */
+export const TOKEN_BUNDLES = [
+  { tokens: 1, price: 10, savePct: 0 },
+  { tokens: 15, price: 135, savePct: 10 },
+  { tokens: 25, price: 210, savePct: 16 },
+  { tokens: 50, price: 375, savePct: 25 }
+];
 
 const asDate = (v?: string | null) => {
   if (!v) return null;
@@ -87,7 +109,7 @@ export function splitFullName(full: string): NameParts {
   return { first: words[0], middle: words.slice(1, lastStart).join(" "), last: words.slice(lastStart).join(" ") };
 }
 
-/** Curator mark-up cap (decided by Obi): set up to 12 %. */
+/** Curator mark-up cap: up to 12 % unless admin overrides. */
 export const CURATOR_RATE_CAP = 12;
 
 export const DECLINE_REASONS = [

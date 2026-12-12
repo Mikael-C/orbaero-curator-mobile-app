@@ -10,9 +10,11 @@ import { router } from "expo-router";
 import { api } from "@/lib/api";
 import { webLink } from "@/lib/config";
 import { emit } from "@/lib/events";
-import { shareDataUrl, pickFile, type PickedFile } from "@/lib/files";
+import { shareDataUrl, pickFile, takePhoto, type PickedFile } from "@/lib/files";
 import { isEmail, money, when, type Ref } from "@/lib/format";
-import { Actions, Button, Card, Field, Label, LinkText, Mu, Notice, Pill, Row, Sheet, T, confirm, toast } from "./ui";
+import { Actions, Button, Card, Field, GradientButton, Label, LinkText, Mu, Notice, Pill, PillButton, Row, Sheet, T, confirm, toast } from "./ui";
+import { useTheme } from "@/theme/ThemeProvider";
+import { F } from "@/theme/typography";
 import { NameFields } from "./fields";
 import { C } from "./theme";
 
@@ -95,46 +97,41 @@ export function DeskThread({ threadKey }: { threadKey: string }) {
   );
 }
 
+/** A message: the Curator's in gold on the right, the Desk's on the surface on the left. */
 export function Bubble({ mine, who, at, text, tag, onTag }: { mine: boolean; who: string; at: string; text: string; tag?: string; onTag?: () => void }) {
+  const { p } = useTheme();
   return (
-    <View style={{ alignItems: mine ? "flex-end" : "flex-start", marginVertical: 4 }}>
+    <View style={{ alignItems: mine ? "flex-end" : "flex-start", marginVertical: 5 }}>
       <View
         style={{
-          maxWidth: "88%",
-          borderRadius: 12,
-          paddingHorizontal: 12,
-          paddingVertical: 8,
-          backgroundColor: mine ? C.goldTint : C.white,
-          borderWidth: 1,
-          borderColor: mine ? "#e6d3a6" : C.line
+          maxWidth: "80%",
+          borderRadius: 18,
+          borderBottomRightRadius: mine ? 4 : 18,
+          borderBottomLeftRadius: mine ? 18 : 4,
+          paddingHorizontal: 14,
+          paddingVertical: 10,
+          backgroundColor: mine ? p.gold : p.bubbleDesk,
+          borderWidth: mine ? 0 : 1,
+          borderColor: p.border
         }}
       >
         {tag ? (
-          <Text onPress={onTag} style={{ alignSelf: "flex-start", fontSize: 12, color: C.sub, backgroundColor: C.greyTint, borderRadius: 5, paddingHorizontal: 6, paddingVertical: 1, marginBottom: 4, overflow: "hidden" }}>
+          <Text onPress={onTag} style={{ alignSelf: "flex-start", fontFamily: F.mono500, fontSize: 10, color: mine ? p.onGold : p.textMuted, opacity: 0.8, marginBottom: 4 }}>
             {tag}
           </Text>
         ) : null}
-        <T>{text}</T>
-        <Mu style={{ marginTop: 3 }}>
-          {who} · {when(at)}
-        </Mu>
+        <Text style={{ fontFamily: F.body500, fontSize: 14, lineHeight: 20, color: mine ? p.onGold : p.text }}>{text}</Text>
+        <Text style={{ fontFamily: F.body500, fontSize: 10, color: mine ? p.onGold : p.textMuted, opacity: 0.7, marginTop: 3, textAlign: mine ? "right" : "left" }}>
+          {mine ? when(at) : `${who} · ${when(at)}`}
+        </Text>
       </View>
     </View>
   );
 }
 
-/** "Message desk": opens the Inbox on this request, quote or trip (as the web portal does) */
+/** "Message desk": opens this request's or trip's conversation with the desk */
 export function MessageDeskLink({ threadKey, unread, label = "Message desk" }: { threadKey: string; unread?: number; label?: string }) {
-  return (
-    <Pressable onPress={() => router.push(`/inbox?about=${encodeURIComponent(threadKey)}`)} style={{ flexDirection: "row", alignItems: "center", gap: 6 }} hitSlop={6}>
-      <Text style={{ color: C.blue, textDecorationLine: "underline", fontSize: 15 }}>{label}</Text>
-      {unread ? (
-        <View style={{ backgroundColor: C.gold, borderRadius: 10, paddingHorizontal: 6, paddingVertical: 1 }}>
-          <Text style={{ color: C.white, fontSize: 12, fontWeight: "700" }}>{unread}</Text>
-        </View>
-      ) : null}
-    </Pressable>
-  );
+  return <PillButton title={unread ? `${label} · ${unread}` : label} icon="message" onPress={() => router.push(`/conversation/${encodeURIComponent(threadKey)}`)} />;
 }
 
 /* ───────────── confirm a quote ───────────── */
@@ -143,11 +140,11 @@ export function ConfirmQuoteButton({ quoteId, refLabel, onDone, small }: { quote
   const [busy, setBusy] = useState(false);
   const go = async () => {
     if (busy) return;
-    if (!(await confirm(`Confirm ${refLabel}? The desk is told the client agrees and prepares the charter agreement.`, { title: "Client agrees", ok: "Yes, confirm" }))) return;
+    if (!(await confirm(`Your client accepts ${refLabel}? The request moves to the availability check: the desk confirms the aircraft with the operator, then the charter agreement follows.`, { title: "Client accepts", ok: "Yes, client accepts" }))) return;
     setBusy(true);
     try {
       await api.curator.confirmQuote(quoteId);
-      toast(`${refLabel} confirmed. The desk will send the charter agreement.`);
+      toast(`${refLabel} accepted. The desk is checking availability; the charter agreement follows.`);
       onDone?.();
     } catch (err: any) {
       toast(err?.message || "The quote could not be confirmed.", "error");
@@ -155,7 +152,11 @@ export function ConfirmQuoteButton({ quoteId, refLabel, onDone, small }: { quote
       setBusy(false);
     }
   };
-  return <Button title={busy ? "Confirming…" : "Confirm"} variant="gold" small={small} onPress={go} disabled={busy} />;
+  return small ? (
+    <Button title={busy ? "Sending…" : "Client accepts"} variant="gold" small onPress={go} disabled={busy} />
+  ) : (
+    <GradientButton title={busy ? "Sending…" : "Client accepts"} compact onPress={go} disabled={busy} busy={busy} />
+  );
 }
 
 /* ───────────── upload the signed agreement ───────────── */
@@ -194,6 +195,14 @@ export function UploadSignedSheet({
       toast(err?.message || "The file could not be read.", "error");
     }
   };
+  const shoot = async () => {
+    try {
+      const f = await takePhoto({ maxBytes: 6 * 1024 * 1024, name: "signed-agreement" });
+      if (f) setFile(f);
+    } catch (err: any) {
+      toast(err?.message || "The photo could not be taken.", "error");
+    }
+  };
   const send = async () => {
     if (!file || !signerName.trim() || busy) return;
     setBusy(true);
@@ -213,13 +222,19 @@ export function UploadSignedSheet({
       visible={visible}
       title={`Upload signed agreement · ${refLabel}`}
       onClose={onClose}
-      footer={<Button title={busy ? "Sending…" : "Send to the desk"} variant="primary" onPress={send} disabled={!file || !signerName.trim() || busy} full />}
+      footer={<GradientButton title={busy ? "Sending…" : "Send to the desk"} onPress={send} disabled={!file || !signerName.trim() || busy} busy={busy} />}
     >
       <Mu style={{ marginBottom: 12 }}>Upload the charter agreement your client signed. The desk checks it, confirms it and books the trip; it then moves to My trips.</Mu>
-      <Label>Signed agreement (PDF or image, up to 6 MB)</Label>
-      <Pressable onPress={choose} style={{ borderWidth: 1, borderStyle: "dashed", borderColor: C.line, borderRadius: 8, padding: 16, marginBottom: 12, backgroundColor: C.white }}>
-        <T style={{ color: file ? C.ink : C.mute }}>{file ? file.name : "Choose the file…"}</T>
-      </Pressable>
+      <Label>Signed agreement (PDF or photo, up to 6 MB)</Label>
+      {file ? (
+        <View style={{ borderWidth: 1.5, borderStyle: "dashed", borderColor: C.gold, borderRadius: 16, padding: 16, marginBottom: 10 }}>
+          <T>{file.name}</T>
+        </View>
+      ) : null}
+      <View style={{ flexDirection: "row", gap: 8, marginBottom: 14 }}>
+        <Button title="Take a photo" icon="camera" onPress={shoot} style={{ flex: 1 }} />
+        <Button title={file ? "Choose another file" : "Choose a file"} icon="upload" onPress={choose} style={{ flex: 1 }} />
+      </View>
       <NameFields value={signerName} onChange={setSignerName} labels={["Signed by · first name", "Middle name", "Last name"]} />
       <Field label="Position" value={signerPosition} onChangeText={setSignerPosition} />
     </Sheet>

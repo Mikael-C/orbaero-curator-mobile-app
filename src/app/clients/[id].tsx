@@ -1,3 +1,4 @@
+import { useTheme } from "@/theme/ThemeProvider";
 import React, { useEffect, useState } from "react";
 import { View } from "react-native";
 import { Stack, router, useLocalSearchParams } from "expo-router";
@@ -72,6 +73,7 @@ const err = (e: any, fallback: string) => toast(e?.message || fallback, "error")
 
 /** A client (web: AgentClientDetailView): authorised persons, notes and follow-ups, account details, preferences. */
 export default function ClientDetail() {
+  useTheme();
   const { id: raw } = useLocalSearchParams<{ id: string }>();
   const clientId = decodeURIComponent(String(raw || ""));
   const { data, error, loading, reload, setData, refreshing, onRefresh } = useLoad<ClientCard>(() => api.curator.client(clientId), [clientId]);
@@ -365,7 +367,7 @@ function EditClientSheet({ visible, client, onClose, onSaved }: { visible: boole
           { label: "Owner and assistant", value: "owner and assistant" }
         ]}
       />
-      <Select label="Preferred aircraft" value={f.preferredJetCategory} onChange={(v) => set("preferredJetCategory", v)} options={jets.map((j) => ({ label: j === "any" ? "Any" : j, value: j }))} />
+      <Select label="Preferred aircraft" value={f.preferredJetCategory} onChange={(v) => set("preferredJetCategory", v)} options={jets.map((j) => ({ label: j === "any" ? "Any" : j === "Heavy Jet" ? "Large Jet" : j, value: j }))} />
       <Field label="Street address" value={f.streetAddress} onChangeText={(v) => set("streetAddress", v)} />
       <Field label="City, postcode, country" value={f.cityPostalCountry} onChangeText={(v) => set("cityPostalCountry", v)} />
       <Field label="VAT / tax number" value={f.vatNumber} onChangeText={(v) => set("vatNumber", v)} />

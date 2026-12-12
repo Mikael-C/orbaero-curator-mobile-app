@@ -1,3 +1,4 @@
+import { useTheme } from "@/theme/ThemeProvider";
 import React, { useEffect, useRef, useState } from "react";
 import { Image, Pressable, View } from "react-native";
 import { Stack, router, useLocalSearchParams, type Href } from "expo-router";
@@ -91,6 +92,7 @@ const appHref = (h?: string | null) => {
 
 /** One quote (web: AgentQuoteDetailView): options, flight, price, versions, agreement and the Curator's actions. */
 export default function QuoteDetail() {
+  useTheme();
   const { id: raw } = useLocalSearchParams<{ id: string }>();
   const id = decodeURIComponent(String(raw || ""));
   const { data: q, error, loading, reload, refreshing, onRefresh } = useLoad<QuoteData>(() => api.curator.quote(id), [id]);
@@ -240,9 +242,10 @@ export default function QuoteDetail() {
       {q.state.booked && q.state.tripHref ? <Button title="Open trip" variant="primary" onPress={() => router.push((appHref(q.state.tripHref) || "/trips") as Href)} style={{ marginBottom: 12 }} /> : null}
       {!q.state.isLatest ? (
         <Notice tone="warn">
-          <T>
-            A newer version exists · <LinkText onPress={() => router.replace((appHref(q.state.latestHref) || "/requests") as Href)}>open the latest</LinkText>
-          </T>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <T style={{ flex: 1 }}>A newer version of this quote exists.</T>
+            <LinkText onPress={() => router.replace((appHref(q.state.latestHref) || "/requests") as Href)}>Open the latest</LinkText>
+          </View>
         </Notice>
       ) : null}
 
@@ -284,7 +287,7 @@ export default function QuoteDetail() {
                 <Row label={<Mu>Your mark-up</Mu>} value={money(o.curatorMarkup, o.currency, 2)} />
                 {!o.closed ? (
                   q.isExpired ? (
-                    <Button title="Ask the desk to renew" onPress={() => router.push(`/inbox?about=${encodeURIComponent(q.id || q.mongoId)}`)} full />
+                    <Button title="Ask the desk to renew" onPress={() => router.push(`/conversation/${encodeURIComponent(q.id || q.mongoId)}`)} full />
                   ) : (
                     <Button title={working === `choose-${o.letter}` ? "Sending…" : `Choose option ${o.letter}`} variant="gold" disabled={locked || working !== null} onPress={() => choose(o.letter)} full />
                   )
@@ -461,9 +464,8 @@ export default function QuoteDetail() {
 
         {message ? (
           <Notice tone={message.tone === "ok" ? "ok" : "bad"} style={{ marginTop: 10 }}>
-            <T style={{ color: message.tone === "ok" ? C.green : C.red }}>
-              {message.text} {message.newRequest ? <LinkText onPress={() => router.push("/requests/new")}>New request</LinkText> : null}
-            </T>
+            <T>{message.text}</T>
+            {message.newRequest ? <LinkText onPress={() => router.push("/requests/new")} style={{ marginTop: 8, alignSelf: "flex-start" }}>New request</LinkText> : null}
           </Notice>
         ) : null}
         <Mu style={{ marginTop: 10 }}>

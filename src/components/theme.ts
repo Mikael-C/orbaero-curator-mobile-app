@@ -1,40 +1,50 @@
-/** Colours and sizes of the web Curator portal (src/app/tokens.css): cream page, white cards, gold accents. */
+/**
+ * The app's colour names, mapped onto the OrbAero theme tokens (src/theme/tokens.ts). Each value is read from
+ * the palette being drawn, so every screen follows dark and light. Prefer useTheme() in new code.
+ */
+import { activePalette } from "@/theme/ThemeProvider";
+import { alpha } from "@/theme/tokens";
+
+const p = activePalette;
+
 export const C = {
-  ink: "#16202b",
-  sub: "#4d5763",
-  mute: "#7a838d",
-  line: "#e3e6ea",
-  bg: "#f6f7f9",
-  card: "#ffffff",
-  cream: "#fbf8f2",
-  nav: "#0f1a26",
-  navText: "#d3d8de",
-  gold: "#b8913f",
-  goldTint: "#f6eedb",
-  blue: "#1f4f80",
-  blueTint: "#e4edf6",
-  green: "#2e6b3f",
-  greenTint: "#e3f1e6",
-  amber: "#8a5a00",
-  amberTint: "#fbf0d9",
-  red: "#9b2c25",
-  redTint: "#f8e3e1",
-  greyTint: "#eef0f2",
-  white: "#ffffff"
+  get ink() { return p().text; },
+  get sub() { return p().textMuted; },
+  get mute() { return p().textMuted; },
+  get line() { return p().divider; },
+  get bg() { return p().surface2; },
+  get card() { return p().surface; },
+  get cream() { return p().background; },
+  get nav() { return p().surface2; },
+  get navText() { return p().text; },
+  get gold() { return p().gold; },
+  get goldText() { return p().goldText; },
+  get goldTint() { return alpha(p().gold, 0.16); },
+  get blue() { return p().sky; },
+  get blueTint() { return alpha(p().sky, 0.15); },
+  get green() { return p().green; },
+  get greenTint() { return alpha(p().green, 0.14); },
+  get amber() { return p().amber; },
+  get amberTint() { return alpha(p().amber, 0.15); },
+  get red() { return p().red; },
+  get redTint() { return alpha(p().red, 0.14); },
+  get greyTint() { return p().surface2; },
+  get white() { return p().surface; },
+  get onGold() { return p().onGold; }
 };
 
-export const R = { radius: 8, card: 12, pill: 999 };
+export const R = { radius: 14, card: 20, pill: 999 };
 
 export const FS = { xs: 12, sm: 14, md: 16, lg: 20, xl: 26 };
 
 export type Tone = "ok" | "warn" | "bad" | "inf" | "gr" | "gold";
 export const TONE: Record<Tone, { bg: string; fg: string }> = {
-  ok: { bg: C.greenTint, fg: C.green },
-  warn: { bg: C.amberTint, fg: C.amber },
-  bad: { bg: C.redTint, fg: C.red },
-  inf: { bg: C.blueTint, fg: C.blue },
-  gr: { bg: C.greyTint, fg: C.sub },
-  gold: { bg: C.goldTint, fg: C.gold }
+  get ok() { return { bg: alpha(p().green, 0.14), fg: p().green }; },
+  get warn() { return { bg: alpha(p().amber, 0.15), fg: p().amber }; },
+  get bad() { return { bg: alpha(p().red, 0.14), fg: p().red }; },
+  get inf() { return { bg: alpha(p().sky, 0.15), fg: p().sky }; },
+  get gr() { return { bg: p().surface2, fg: p().textMuted }; },
+  get gold() { return { bg: alpha(p().gold, 0.15), fg: p().goldText }; }
 };
 
 /** The web portal's Badge tones ("green", "amber", …) mapped to pill tones */

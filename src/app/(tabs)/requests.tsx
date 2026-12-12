@@ -1,148 +1,95 @@
-import React, { useMemo, useState } from "react";
-import { View } from "react-native";
-import { router, type Href } from "expo-router";
+import React, { useEffect, useMemo, useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
+import { router, useLocalSearchParams, type Href } from "expo-router";
 import { api } from "@/lib/api";
-import { money, refText, type Ref } from "@/lib/format";
+import { dayShort, money, plural, refText } from "@/lib/format";
+import { requestStatus, type FilterKey, type RequestRow } from "@/lib/status";
 import { useLoad } from "@/lib/useLoad";
-import { Actions, Button, Card, H1, LinkText, LoadState, Mu, Pill, RefId, Screen, Segmented, Select, T } from "@/components/ui";
-import { ConfirmQuoteButton, MessageDeskLink, UploadSignedSheet } from "@/components/curator";
-import { C } from "@/components/theme";
+import { useTheme } from "@/theme/ThemeProvider";
+import { alpha } from "@/theme/tokens";
+import { F, type as TY } from "@/theme/typography";
+import { Icon } from "@/components/icons";
+import { Rise } from "@/components/motion";
+import { DeskSourcing, QuoteJourney, RouteCodes } from "@/components/requestCards";
+import { ConfirmQuoteButton, UploadSignedSheet } from "@/components/curator";
+import { Chip, ChipRow, EmptyState, ErrorBanner, PillButton, Screen, Skeleton, StatusChip } from "@/components/ui";
 
-type FilterKey = "all" | "waiting" | "quoted" | "confirmed" | "expired";
-type SortKey = "newest" | "oldest" | "flight";
-
-interface Row {
-  id: string;
-  kind: "request" | "quote" | "trip";
-  ref: Ref;
-  client: string;
-  route: string;
-  flight: string;
-  flightAt: string | null;
-  status: Exclude<FilterKey, "all">;
-  statusLabel: string;
-  statusRef?: Ref;
-  clientPrice: number | null;
-  currency: string;
-  expires: string | null;
-  action: { label: string; href?: string; message?: boolean } | null;
-  createdAt: string;
-  requestId: string | null;
-  threadKey?: string | null;
-  unread?: number;
-  deal?: { state: string; quoteId?: string; agreementRef?: Ref };
-  canConfirm?: boolean;
-  canUploadSigned?: boolean;
-  options?: number;
-}
-
-/** Where a row opens: the request page, the quote or the trip (web: rowHref) */
-const rowHref = (row: Row): string => {
-  if (row.kind === "request" && row.requestId) return `/requests/${encodeURIComponent(row.requestId)}`;
-  const h = row.action?.href || "";
-  const m = h.match(/^\/agent\/(quotes|trips|requests)\/([^/?#]+)/);
-  if (m) return `/${m[1]}/${m[2]}`;
-  return row.requestId ? `/requests/${encodeURIComponent(row.requestId)}` : "";
+/** Where a row opens: the request detail, or the trip once booked */
+const rowHref = (row: RequestRow): string => {
+  if (row.status === "confirmed") {
+    const m = String(row.action?.href || "").match(/^\/agent\/trips\/([^/?#]+)/);
+    if (m) return `/trips/${m[1]}`;
+    if (row.tripToken) return `/trips/${encodeURIComponent(row.tripToken)}`;
+  }
+  if (row.requestId) return `/requests/${encodeURIComponent(row.requestId)}`;
+  const m = String(row.action?.href || "").match(/^\/agent\/(quotes|trips|requests)\/([^/?#]+)/);
+  return m ? `/${m[1]}/${m[2]}` : "";
 };
 
-/** Requests and quotes (web: AgentRequestsListView) */
+const FILTERS: { key: FilterKey; label: string }[] = [
+  { key: "all", label: "All" },
+  { key: "waiting", label: "Waiting" },
+  { key: "quoted", label: "Quoted" },
+  { key: "confirmed", label: "Booked" },
+  { key: "expired", label: "Expired" }
+];
+
+/** 03 Requests and quotes: filters, one card per request with its status, sourcing animation or quote journey. */
 export default function Requests() {
-  const { data, error, loading, reload, refreshing, onRefresh } = useLoad<{ rows: Row[]; counts: Record<FilterKey, number> }>(() => api.curator.requests(), []);
+  const { p } = useTheme();
+  const params = useLocalSearchParams<{ filter?: string }>();
+  const { data, error, reload, refreshing, onRefresh } = useLoad<{ rows: RequestRow[]; counts: Record<FilterKey, number> }>(() => api.curator.requests(), []);
   const [filter, setFilter] = useState<FilterKey>("all");
-  const [sort, setSort] = useState<SortKey>("newest");
-  const [uploading, setUploading] = useState<Row | null>(null);
+  const [uploading, setUploading] = useState<RequestRow | null>(null);
+  useEffect(() => {
+    const f = String(params.filter || "") as FilterKey;
+    if (FILTERS.some((x) => x.key === f)) setFilter(f);
+  }, [params.filter]);
 
   const rows = useMemo(() => {
     const list = (data?.rows || []).filter((r) => filter === "all" || r.status === filter);
     const t = (v: string | null) => (v ? new Date(v).getTime() || 0 : 0);
-    return [...list].sort((a, b) => (sort === "oldest" ? t(a.createdAt) - t(b.createdAt) : sort === "flight" ? t(a.flightAt) - t(b.flightAt) : t(b.createdAt) - t(a.createdAt)));
-  }, [data, filter, sort]);
+    return [...list].sort((a, b) => t(b.createdAt) - t(a.createdAt));
+  }, [data, filter]);
   const counts = data?.counts;
 
-  const pillOf = (row: Row) => {
-    const opts = row.options || 0;
-    const state = row.deal?.state || "";
-    if (row.status === "confirmed") return <Pill tone="ok">{row.statusLabel || "Booked"}</Pill>;
-    if (state === "agreement_sent") return <Pill tone="warn">Agreement ready</Pill>;
-    if (state === "signed_uploaded") return <Pill tone="warn">{row.statusLabel || "Signed · desk confirming"}</Pill>;
-    if (state === "confirmed" || state === "rechecking") return <Pill tone="warn">{row.statusLabel || "Desk rechecking"}</Pill>;
-    if (row.status === "quoted") return <Pill tone="inf">{opts > 1 ? `${opts} options · choose` : row.statusLabel || "Quoted"}</Pill>;
-    if (row.status === "expired") return <Pill tone="gr">{row.statusLabel || "Expired"}</Pill>;
-    return <Pill tone="gr">{row.statusLabel || "Waiting for quote"}</Pill>;
-  };
-
-  const label = (k: FilterKey, l: string) => (counts?.[k] && k !== "all" ? `${l} ${counts[k]}` : l);
-
   return (
-    <Screen refreshing={refreshing} onRefresh={onRefresh}>
+    <Screen tabs topInset gap={16} refreshing={refreshing} onRefresh={onRefresh}>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-        <H1>Requests and quotes</H1>
+        <Text style={[TY.title, { color: p.text }]} accessibilityRole="header">
+          Requests
+        </Text>
+        <Pressable
+          onPress={() => router.push("/requests/new")}
+          accessibilityRole="button"
+          accessibilityLabel="New request"
+          style={{ height: 40, paddingHorizontal: 14, borderRadius: 14, backgroundColor: alpha(p.gold, 0.14), borderWidth: 1, borderColor: alpha(p.gold, 0.35), justifyContent: "center" }}
+        >
+          <Text style={{ fontFamily: F.body700, fontSize: 13, color: p.goldText }}>+ New</Text>
+        </Pressable>
       </View>
-      <Actions style={{ marginBottom: 12 }}>
-        <Button title="New request" variant="gold" onPress={() => router.push("/requests/new")} />
-      </Actions>
-      <Segmented
-        wrap={false}
-        small
-        value={filter}
-        onChange={setFilter}
-        options={[
-          ["all", "All"],
-          ["waiting", label("waiting", "Waiting for quote")],
-          ["quoted", label("quoted", "Quoted")],
-          ["confirmed", label("confirmed", "Booked")],
-          ["expired", label("expired", "Expired")]
-        ]}
-      />
-      <Select
-        value={sort}
-        onChange={(v) => setSort(v as SortKey)}
-        options={[
-          { label: "Newest first", value: "newest" },
-          { label: "Oldest first", value: "oldest" },
-          { label: "Flight date", value: "flight" }
-        ]}
-      />
+      <ChipRow>
+        {FILTERS.map((f) => (
+          <Chip key={f.key} label={f.label} on={filter === f.key} count={f.key !== "all" ? counts?.[f.key] : undefined} onPress={() => setFilter(f.key)} />
+        ))}
+      </ChipRow>
+
+      {error && data ? <ErrorBanner text={error} onRetry={() => reload()} /> : null}
       {!data ? (
-        <LoadState loading={loading} error={error} onRetry={() => reload()} />
+        error ? (
+          <ErrorBanner text={error} onRetry={() => reload()} />
+        ) : (
+          <Skeleton rows={3} height={170} />
+        )
       ) : rows.length === 0 ? (
-        <Card>
-          {filter === "all" ? (
-            <T>
-              No requests yet. <LinkText onPress={() => router.push("/requests/new")}>Start a new request</LinkText>
-            </T>
-          ) : (
-            <Mu>Nothing here.</Mu>
-          )}
-        </Card>
+        filter === "all" ? <EmptyState text="No requests yet" action="New request" onAction={() => router.push("/requests/new")} /> : <EmptyState text="Nothing here yet" />
       ) : (
-        rows.map((row) => {
-          const href = rowHref(row);
-          return (
-            <Card key={row.id}>
-              <View style={{ gap: 4 }}>
-                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <T onPress={href ? () => router.push(href as Href) : undefined}>
-                    <RefId value={row.ref} />
-                  </T>
-                  <T bold>{row.clientPrice ? `${(row.options || 0) > 1 ? "from " : ""}${money(row.clientPrice, row.currency, 2)}` : "—"}</T>
-                </View>
-                <T>{row.client}</T>
-                <Mu>{[row.route || "—", row.flight].filter(Boolean).join(" · ")}</Mu>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  {pillOf(row)}
-                  {row.expires && row.status === "quoted" ? <Mu>valid {row.expires}</Mu> : null}
-                </View>
-              </View>
-              <Actions style={{ marginTop: 10, borderTopWidth: 1, borderTopColor: C.line, paddingTop: 10 }}>
-                {href ? <Button title="Open" small onPress={() => router.push(href as Href)} /> : null}
-                {row.canConfirm && row.deal?.quoteId && !((row.options || 0) > 1) ? <ConfirmQuoteButton quoteId={row.deal.quoteId} refLabel={refText(row.ref)} onDone={() => reload("silent")} small /> : null}
-                {row.canUploadSigned ? <Button title="Upload signed agreement" variant="gold" small onPress={() => setUploading(row)} /> : null}
-                {row.threadKey || row.requestId ? <MessageDeskLink threadKey={String(row.threadKey || row.requestId)} unread={row.unread} /> : null}
-              </Actions>
-            </Card>
-          );
-        })
+        rows.map((row, i) => (
+          <Rise key={row.id} index={i}>
+            <RequestCard row={row} onUpload={() => setUploading(row)} onChanged={() => reload("silent")} />
+          </Rise>
+        ))
       )}
       <UploadSignedSheet
         visible={Boolean(uploading)}
@@ -152,5 +99,87 @@ export default function Requests() {
         onDone={() => reload("silent")}
       />
     </Screen>
+  );
+}
+
+function RequestCard({ row, onUpload, onChanged }: { row: RequestRow; onUpload: () => void; onChanged: () => void }) {
+  const { p } = useTheme();
+  const st = requestStatus(row);
+  const href = rowHref(row);
+  const booked = row.status === "confirmed";
+  const waiting = row.status === "waiting" && !row.deal?.state;
+  const thread = String(row.threadKey || row.requestId || "");
+  const tokens = row.tokens ?? row.legs;
+  const head = booked && row.statusRef ? `${refText(row.ref)} → ${refText(row.statusRef)}` : `${refText(row.ref)}${tokens ? ` · ${plural(tokens, "token")}` : ""}`;
+  const versions = row.versions && row.versions.length ? row.versions : row.clientPrice ? [{ v: String(refText(row.ref).match(/-(\d{3})$/)?.[1] || "001"), amount: row.clientPrice }] : [];
+  const detail = [row.client, row.flight || (row.flightAt ? dayShort(row.flightAt) : ""), row.passengers ? `${row.passengers} pax` : "", row.category].filter(Boolean).join(" · ");
+
+  const body = (
+    <View style={{ padding: 16, gap: 12 }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <Text style={{ fontFamily: F.mono500, fontSize: 12, color: p.textMuted, flexShrink: 1 }} numberOfLines={1}>
+          {head}
+        </Text>
+        <StatusChip kind={st.kind}>{st.label}</StatusChip>
+      </View>
+      <RouteCodes
+        route={row.route}
+        right={row.clientPrice ? <Text style={{ fontFamily: F.mono700, fontSize: 17, color: p.goldText }}>{`${(row.options || 0) > 1 ? "from " : ""}${money(row.clientPrice, row.currency)}`}</Text> : undefined}
+      />
+      {detail ? (
+        <Text style={{ fontFamily: F.body500, fontSize: 12, color: p.textMuted }} numberOfLines={2}>
+          {detail}
+          {row.expires && row.status === "quoted" ? ` · valid ${row.expires}` : ""}
+        </Text>
+      ) : null}
+      {waiting ? <DeskSourcing /> : null}
+      {(booked || row.status === "quoted") && versions.length > 1 ? <QuoteJourney versions={versions} currency={row.currency} /> : null}
+      {booked && href ? (
+        <Pressable onPress={() => router.push(href as Href)} accessibilityRole="button" style={{ minHeight: 48, borderRadius: 16, backgroundColor: p.surface2, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 }}>
+          <Text style={{ fontFamily: F.body700, fontSize: 14, color: p.text }}>Open trip folio</Text>
+          <Icon name="arrow" size={16} color={p.text} strokeWidth={2.2} />
+        </Pressable>
+      ) : null}
+      {!booked && (row.canConfirm || row.canUploadSigned) ? (
+        <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+          {row.canConfirm && row.deal?.quoteId && !((row.options || 0) > 1) ? <ConfirmQuoteButton quoteId={row.deal.quoteId} refLabel={refText(row.ref)} onDone={onChanged} small /> : null}
+          {row.canUploadSigned ? <PillButton title="Upload signed agreement" icon="upload" onPress={onUpload} /> : null}
+        </View>
+      ) : null}
+    </View>
+  );
+
+  const footer = !booked ? (
+    <View style={{ flexDirection: "row", borderTopWidth: 1, borderTopColor: p.border }}>
+      {thread ? (
+        <Pressable onPress={() => router.push(`/conversation/${encodeURIComponent(thread)}`)} accessibilityRole="button" style={{ flex: 1, minHeight: 48, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 6 }}>
+          <Text style={{ fontFamily: F.body700, fontSize: 13, color: p.gold }}>Message desk</Text>
+          {row.unread ? (
+            <View style={{ minWidth: 18, height: 18, borderRadius: 9, backgroundColor: p.amber, alignItems: "center", justifyContent: "center", paddingHorizontal: 4 }}>
+              <Text style={{ fontFamily: F.body700, fontSize: 10, color: p.onGold }}>{row.unread}</Text>
+            </View>
+          ) : null}
+        </Pressable>
+      ) : null}
+      {thread && href ? <View style={{ width: 1, backgroundColor: p.border }} /> : null}
+      {href ? (
+        <Pressable onPress={() => router.push(href as Href)} accessibilityRole="button" style={{ flex: 1, minHeight: 48, alignItems: "center", justifyContent: "center" }}>
+          <Text style={{ fontFamily: F.body600, fontSize: 13, color: p.textMuted }}>{row.status === "quoted" ? "View quote" : "View details"}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  ) : null;
+
+  if (booked)
+    return (
+      <LinearGradient colors={[alpha(p.sky, 0.6), alpha(p.text, 0.05)]} locations={[0, 0.5]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ borderRadius: 24, padding: 1 }}>
+        <View style={{ borderRadius: 23, backgroundColor: p.surface }}>{body}</View>
+      </LinearGradient>
+    );
+  return (
+    <View style={{ borderRadius: 24, backgroundColor: p.surface, borderWidth: 1, borderColor: p.border, overflow: "hidden" }}>
+      {body}
+      {footer}
+    </View>
   );
 }

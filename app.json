@@ -5,24 +5,33 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.orbelo.curator",
+      "bundleIdentifier": "com.orbaero.curator",
       "config": {
         "usesNonExemptEncryption": false
+      },
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "OrbAero uses Face ID to unlock the app.",
+        "NSCameraUsageDescription": "OrbAero uses the camera to scan passports and photograph signed agreements and transfer proofs."
       }
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#FBF8F2",
+        "backgroundColor": "#1E2D44",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.orbelo.curator",
-      "icon": "./assets/android-icon.png"
+      "package": "com.orbaero.curator",
+      "icon": "./assets/android-icon.png",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -35,15 +44,36 @@
           "image": "./assets/splash-icon.png",
           "imageWidth": 180,
           "resizeMode": "contain",
-          "backgroundColor": "#FBF8F2"
+          "backgroundColor": "#1E2D44"
         }
       ],
       "expo-secure-store",
       "expo-sharing",
       "expo-status-bar",
-      "expo-web-browser"
+      "expo-web-browser",
+      "expo-font",
+      [
+        "expo-notifications",
+        {
+          "color": "#E8B54A"
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "OrbAero uses Face ID to unlock the app."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "OrbAero uses the camera to scan passports and photograph signed agreements and transfer proofs.",
+          "photosPermission": false
+        }
+      ],
+      "expo-system-ui"
     ],
-    "scheme": "orbelocurator",
+    "scheme": "orbaero",
     "experiments": {
       "typedRoutes": false
     },
@@ -57,6 +87,7 @@
         "projectId": "8e04719a-6475-4f90-a139-b99c6cfba6ca"
       }
     },
-    "owner": "mikaelcu "
+    "owner": "mikaelcu",
+    "backgroundColor": "#0A1020"
   }
 }

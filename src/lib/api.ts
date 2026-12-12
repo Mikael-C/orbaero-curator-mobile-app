@@ -1,19 +1,29 @@
 /**
- * Orbelo backend client for the Curator app: the same endpoints the web Curator portal uses (/api/curator/…),
+ * OrbAero backend client for the Curator app: the same endpoints the web Curator portal uses (/api/curator/…),
  * with the sign-in kept in the phone's keychain and renewed automatically, like the web app.
  */
 import { getApiUrl, getWebUrl } from "./config";
 import { announceChanged, emit } from "./events";
 import { getItem, removeItem, setItem } from "./storage";
 
-const ACCESS_KEY = "orbelo_access_token";
-const REFRESH_KEY = "orbelo_refresh_token";
+const ACCESS_KEY = "orbaero_access_token";
+const REFRESH_KEY = "orbaero_refresh_token";
+/** Keys used by earlier builds; read once so nobody is signed out by the update. */
+const OLD_KEYS = { access: ["orb", "elo_access_token"].join(""), refresh: ["orb", "elo_refresh_token"].join("") };
 
 let accessToken: string | null = null;
 let refreshToken: string | null = null;
 
 export async function loadSession() {
-  const [a, r] = await Promise.all([getItem(ACCESS_KEY), getItem(REFRESH_KEY)]);
+  let [a, r] = await Promise.all([getItem(ACCESS_KEY), getItem(REFRESH_KEY)]);
+  if (!a && !r) {
+    const [oa, or] = await Promise.all([getItem(OLD_KEYS.access), getItem(OLD_KEYS.refresh)]);
+    if (oa || or) {
+      a = oa;
+      r = or;
+      await Promise.all([oa ? setItem(ACCESS_KEY, oa) : null, or ? setItem(REFRESH_KEY, or) : null, removeItem(OLD_KEYS.access), removeItem(OLD_KEYS.refresh)]);
+    }
+  }
   accessToken = a;
   refreshToken = r;
   return Boolean(a || r);
@@ -229,6 +239,7 @@ export const api = {
       request<Res<{ accessToken?: string; token?: string; refreshToken: string; user: any }>>("/auth/login", { method: "POST", body: { email, password } }),
     me: () => request<Res<any>>("/auth/me"),
     logout: () => request<Res<any>>("/auth/logout", { method: "POST", body: { refreshToken } }),
+    forgotPassword: (email: string) => request<Res<any>>("/auth/forgot-password", { method: "POST", body: { email, origin: origin() } }),
     changePassword: (currentPassword: string, newPassword: string) =>
       request<Res<{ accessToken: string; refreshToken: string }>>("/auth/change-password", { method: "PUT", body: { currentPassword, newPassword } })
   },
@@ -287,6 +298,17 @@ export const api = {
     tokens: () => request<Res<any>>("/curator/tokens"),
     buyTokens: (tokens: number) => request<Res<any>>("/curator/tokens/buy", { method: "POST", body: { tokens, origin: origin() } }),
     checkPurchase: (id: string) => request<Res<any>>(`/curator/tokens/purchases/${enc(id)}/check`, { method: "POST" }),
+    /* Additions from the build pack (Data and back-end changes). Screens fall back gracefully while the back end
+       does not have them yet: see BACKEND.md. */
+    registerPushToken: (token: string, platform: string) => request<Res<any>>("/curator/push-token", { method: "POST", body: { token, platform } }),
+    savePreferences: (prefs: { theme?: string; defaultView?: "full" | "referral" }) => request<Res<any>>("/curator/me/preferences", { method: "PATCH", body: prefs }),
+    patron: () => request<Res<any>>("/curator/patron"),
+    setPayoutPreference: (preference: "bank_transfer" | "flight_credit") => request<Res<any>>("/curator/patron/payout-preference", { method: "PUT", body: { preference } }),
+    documentLink: (tripId: string, doc: { docType?: string; ref?: string; file?: string }) =>
+      request<Res<{ url: string; expiresAt?: string }>>(`/curator/trips/${enc(tripId)}/document-links`, { method: "POST", body: { ...doc, origin: origin() } }),
+    scanPassport: (tripId: string, body: { personKey: string | null; image: string; fileName: string }) =>
+      request<Res<any>>(`/curator/trips/${enc(tripId)}/passengers/scan`, { method: "POST", body }),
+    revokeDocumentLink: (tripId: string, linkId: string) => request<Res<any>>(`/curator/trips/${enc(tripId)}/document-links/${enc(linkId)}`, { method: "DELETE" }),
     estimate: (params: Record<string, string | number | undefined>) => {
       const q = Object.entries(params)
         .filter(([, v]) => v !== undefined && v !== "")

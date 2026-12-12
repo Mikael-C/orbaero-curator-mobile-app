@@ -1,8 +1,12 @@
 /** Adding a client (company or person), as on the web portal's Clients page and in the request form. */
 import React, { useEffect, useState } from "react";
-import { View } from "react-native";
+import { Pressable, Text, View } from "react-native";
+import { router } from "expo-router";
+import { LinearGradient } from "expo-linear-gradient";
 import { api } from "@/lib/api";
-import { Actions, Button, Field, Label, Mu, Notice, Segmented, Sheet, T, toast } from "./ui";
+import { useTheme } from "@/theme/ThemeProvider";
+import { F } from "@/theme/typography";
+import { Button, Field, GradientButton, Label, Mu, Notice, SegmentedControl, Sheet, StatusChip, T, initialsOf, toast } from "./ui";
 import { NameFields } from "./fields";
 
 export interface CuratorClient {
@@ -75,12 +79,12 @@ export function AddClientSheet({ visible, onClose, onSaved }: { visible: boolean
       onClose={onClose}
       footer={
         existing ? (
-          <Actions style={{ justifyContent: "flex-end" }}>
-            <Button title="Back" onPress={() => setExisting(null)} />
-            <Button title={saving ? "Linking…" : "Link to my clients"} variant="primary" onPress={link} disabled={saving} />
-          </Actions>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Button title="Back" variant="outline" onPress={() => setExisting(null)} style={{ flex: 1 }} />
+            <GradientButton title={saving ? "Linking…" : "Link to my clients"} compact onPress={link} disabled={saving} busy={saving} style={{ flex: 2 }} />
+          </View>
         ) : (
-          <Button title={saving ? "Saving…" : "Add client"} variant="primary" onPress={save} disabled={saving} full />
+          <GradientButton title={saving ? "Saving…" : "Add client"} onPress={save} disabled={saving} busy={saving} />
         )
       }
     >
@@ -90,13 +94,14 @@ export function AddClientSheet({ visible, onClose, onSaved }: { visible: boolean
         </T>
       ) : (
         <View>
-          <Segmented
+          <SegmentedControl
             options={[
-              ["company", "Company"],
-              ["person", "Person"]
+              { value: "company", label: "Company" },
+              { value: "person", label: "Private person" }
             ]}
             value={type}
             onChange={setType}
+            style={{ marginBottom: 14 }}
           />
           {type === "company" ? <Field label="Company" value={form.companyName} onChangeText={(v) => set("companyName", v)} /> : null}
           {type === "company" ? <Label>Authorised owner</Label> : null}
@@ -111,5 +116,42 @@ export function AddClientSheet({ visible, onClose, onSaved }: { visible: boolean
         </View>
       )}
     </Sheet>
+  );
+}
+
+/** A client card (screen 07): initials tile, name and owner, status chips, Open and New request. */
+export function ClientCard({ c }: { c: CuratorClient }) {
+  const { p } = useTheme();
+  return (
+    <View style={{ borderRadius: 22, backgroundColor: p.surface, padding: 16, gap: 12, borderWidth: 1, borderColor: p.border }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <LinearGradient colors={p.scheme === "dark" ? ["#2C3D6B", "#1A2440"] : [p.surface2, "#E4DCCB"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ width: 46, height: 46, borderRadius: 16, alignItems: "center", justifyContent: "center" }}>
+          <Text style={{ fontFamily: F.sora700, fontSize: 15, color: p.sky }}>{initialsOf(c.name)}</Text>
+        </LinearGradient>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={{ fontFamily: F.body700, fontSize: 15, color: p.text }} numberOfLines={1}>
+            {c.name}
+          </Text>
+          <Text style={{ fontFamily: F.body500, fontSize: 12, color: p.textMuted, marginTop: 2 }} numberOfLines={1}>
+            {[c.type, c.authorisedPerson ? `${c.authorisedPerson} (owner)` : ""].filter(Boolean).join(" · ")}
+          </Text>
+        </View>
+      </View>
+      <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+        <StatusChip kind="locked">{`${c.trips} trip${c.trips === 1 ? "" : "s"}${c.lastTrip && c.lastTrip !== "—" ? ` · last ${c.lastTrip}` : ""}`}</StatusChip>
+        {c.missingPassports ? <StatusChip kind="action">{`${c.missingPassports} passport${c.missingPassports === 1 ? "" : "s"} missing`}</StatusChip> : null}
+        {c.followUps ? <StatusChip kind="waiting">{`${c.followUps} follow-up${c.followUps === 1 ? "" : "s"}`}</StatusChip> : null}
+      </View>
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        <Button title="Open" variant="outline" onPress={() => router.push(`/clients/${encodeURIComponent(c.id)}`)} style={{ flex: 1, minHeight: 44 }} />
+        <Pressable
+          onPress={() => router.push(`/requests/new?client=${encodeURIComponent(c.id)}`)}
+          accessibilityRole="button"
+          style={{ flex: 1, minHeight: 44, borderRadius: 14, backgroundColor: p.gold, alignItems: "center", justifyContent: "center" }}
+        >
+          <Text style={{ fontFamily: F.body700, fontSize: 13, color: p.onGold }}>New request</Text>
+        </Pressable>
+      </View>
+    </View>
   );
 }

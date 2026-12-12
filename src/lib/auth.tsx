@@ -15,14 +15,24 @@ export interface User {
   mustChangePassword: boolean;
 }
 export interface CuratorMe {
+  id: string;
   name: string;
   email: string;
   tokens: number;
-  tier: string;
   unreadMessages: number;
   unreadRequests: number;
   unreadTrips: number;
   agreementSigned: boolean;
+  agreementSignedAt: string | null;
+  /** Patron setting (set by admin). Controls the badge, the view switch and the start screen only. */
+  isPatron: boolean;
+  defaultView: "full" | "referral";
+  /** Behind the Patron code (opens the scan landing page). */
+  referralCode: string;
+  /** Behind the Curator card's verify code (opens the verify page). Never the referral code. */
+  verifyCode: string;
+  patronFeePct: number | null;
+  phone: string;
 }
 
 type Status = "loading" | "signedOut" | "signedIn";
@@ -60,15 +70,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await api.curator.me();
       const d = res?.data || {};
+      // Until the back end sends isPatron, Founding accounts (the old tier) are the Patrons.
+      const patron = typeof d.isPatron === "boolean" ? d.isPatron : /^(founding|patron)$/i.test(String(d.tier || ""));
       setMe({
+        id: String(d.id || d._id || d.curatorId || ""),
         name: d.name || "",
         email: d.email || "",
         tokens: Number(d.tokens) || 0,
-        tier: d.tier || "",
         unreadMessages: Number(d.unreadMessages) || 0,
         unreadRequests: Number(d.unreadRequests) || 0,
         unreadTrips: Number(d.unreadTrips) || 0,
-        agreementSigned: d.agreementSigned !== false
+        agreementSigned: d.agreementSigned !== false,
+        agreementSignedAt: d.agreementSignedAt || null,
+        isPatron: patron,
+        defaultView: patron && d.defaultView === "referral" ? "referral" : "full",
+        referralCode: String(d.referralCode || d.code || ""),
+        verifyCode: String(d.verifyCode || d.curatorCode || ""),
+        patronFeePct: d.patronFeePct === undefined || d.patronFeePct === null ? null : Number(d.patronFeePct),
+        phone: String(d.phone || d.whatsapp || "")
       });
     } catch {
       /* the counts stay as they were; the next refresh tries again */

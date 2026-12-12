@@ -1,12 +1,13 @@
+import { useTheme } from "@/theme/ThemeProvider";
 import React, { useState } from "react";
 import { View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import * as WebBrowser from "expo-web-browser";
 import { api } from "@/lib/api";
-import { webLink } from "@/lib/config";
+import { landingUrl } from "@/lib/patron";
 import { when as whenText } from "@/lib/format";
 import { useLoad } from "@/lib/useLoad";
-import { Actions, Button, Card, Field, LinkText, LoadState, Mu, Pill, Row, Screen, Sheet, T, toast } from "@/components/ui";
+import { Actions, Button, GradientButton, Card, Field, LinkText, LoadState, Mu, Pill, Row, Screen, Sheet, T, toast } from "@/components/ui";
 import { C } from "@/components/theme";
 
 interface IntroScan {
@@ -23,16 +24,17 @@ interface IntroScan {
   bookingsLeft?: number;
 }
 
-/** Introductions for Founding Curators (web: CuratorIntroView + IntroCards): card and code, rule, scans. */
+/** Introduce a client (Patrons): send a client's contact to the desk; the introduction is credited to you. */
 export default function Introductions() {
+  useTheme();
   const { data, error, loading, reload, refreshing, onRefresh } = useLoad<{ code: string; scans: IntroScan[] }>(() => api.curator.introductions(), []);
   const [open, setOpen] = useState(false);
   if (!data) {
-    if (error && /Founding/i.test(error))
+    if (error && /Founding|Patron/i.test(error))
       return (
         <Screen>
           <Card>
-            <T>Introductions are for Founding Curators.</T>
+            <T>Introductions are for Patrons.</T>
           </Card>
         </Screen>
       );
@@ -42,12 +44,7 @@ export default function Introductions() {
       </Screen>
     );
   }
-  const link = data.code ? webLink(`/scan/${data.code}`) : "";
-  const copy = async () => {
-    if (!link) return toast("Set the web portal address in Server settings to copy the scan link.", "error");
-    await Clipboard.setStringAsync(link);
-    toast("Scan link copied.");
-  };
+  const link = landingUrl(data.code);
   const outcome = (s: IntroScan) =>
     s.status === "new" ? (
       <Pill tone="warn">{s.source === "scan" ? "Scanned · desk to call" : "Introduced · desk to call"}</Pill>
@@ -60,27 +57,12 @@ export default function Introductions() {
     );
   return (
     <Screen refreshing={refreshing} onRefresh={onRefresh}>
-      <Actions style={{ marginBottom: 12 }}>
-        <Button title="Introduce a client" variant="primary" onPress={() => setOpen(true)} />
-        {link ? <Button title="Preview what a client sees" onPress={() => WebBrowser.openBrowserAsync(link)} /> : null}
-      </Actions>
-      <Card title="Card and code">
-        <View style={{ flexDirection: "row", gap: 14, alignItems: "center" }}>
-          <View style={{ width: 72, height: 72, borderRadius: 8, borderWidth: 1, borderColor: C.line, backgroundColor: C.nav }} />
-          <View style={{ flex: 1 }}>
-            <T bold style={{ fontSize: 18 }}>
-              {data.code || "—"}
-            </T>
-            <Mu>Code refreshes after every scan</Mu>
-            <Mu>Scan opens the “send me to the desk” page</Mu>
-            {data.code ? <LinkText onPress={copy}>Copy scan link</LinkText> : null}
-          </View>
-        </View>
-      </Card>
+      <GradientButton title="Introduce a client" icon="plus" onPress={() => setOpen(true)} style={{ marginBottom: 10 }} />
+      {link ? <Button title="Preview the page your code opens" variant="outline" onPress={() => WebBrowser.openBrowserAsync(link)} full style={{ marginBottom: 14 }} /> : null}
       <Card title="Introduction rule">
         <Row first label={<Mu>Commission window</Mu>} value="First 3 bookings per introduced client" />
         <Row label={<Mu>Rescan</Mu>} value="Starts a fresh 3" />
-        <Row label={<Mu>Requests go to</Mu>} value="The desk (Founding)" />
+        <Row label={<Mu>Requests go to</Mu>} value="The OrbAero Desk" />
       </Card>
       <Card title="Card scans and introductions">
         {data.scans.length === 0 ? <Mu>No scans or introductions yet.</Mu> : null}
@@ -135,7 +117,7 @@ function IntroduceSheet({ visible, onClose, onDone }: { visible: boolean; onClos
     }
   };
   return (
-    <Sheet visible={visible} title="Introduce a client" onClose={onClose} footer={<Button title={busy ? "Sending…" : "Send to the desk"} variant="primary" onPress={send} disabled={busy} full />}>
+    <Sheet visible={visible} title="Introduce a client" onClose={onClose} footer={<GradientButton title={busy ? "Sending…" : "Send to the desk"} onPress={send} disabled={busy} busy={busy} />}>
       <Field label="Client name" value={name} onChangeText={setName} autoCapitalize="words" />
       <Field label="Phone or WhatsApp" value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
       <Field label="Email (optional)" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />

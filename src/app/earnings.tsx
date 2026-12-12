@@ -1,3 +1,4 @@
+import { useTheme } from "@/theme/ThemeProvider";
 import React, { useEffect, useState } from "react";
 import { View } from "react-native";
 import { router } from "expo-router";
@@ -5,6 +6,7 @@ import { api } from "@/lib/api";
 import { escapeHtml, shareHtmlAsPdf } from "@/lib/files";
 import { dayText, money } from "@/lib/format";
 import { useLoad } from "@/lib/useLoad";
+import { C } from "@/components/theme";
 import { Button, Card, Kpi, LoadState, Mu, Pill, RefId, Row, Screen, Sheet, T, toast } from "@/components/ui";
 
 type Data = {
@@ -35,6 +37,7 @@ interface Statement {
 
 /** Earnings (web: AgentEarningsView): your mark-up per trip and where each payout stands. */
 export default function Earnings() {
+  useTheme();
   const { data, error, loading, reload, refreshing, onRefresh } = useLoad<Data>(() => api.curator.earnings(), []);
   const [statementFor, setStatementFor] = useState<string | null>(null);
   if (!data)
@@ -67,12 +70,10 @@ export default function Earnings() {
         </Card>
       ) : (
         data.rows.map((r) => (
-          <Card key={r.id}>
+          <Card key={r.id} onPress={() => router.push(`/trips/${encodeURIComponent(r.token)}`)} accessibilityLabel={`Payout for ${r.trip}`}>
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-              <T onPress={() => router.push(`/trips/${encodeURIComponent(r.token)}`)}>
-                <RefId value={r.trip} />
-              </T>
-              <T bold>{money(r.amount, r.currency, 2)}</T>
+              <RefId value={r.trip} />
+              <T bold style={{ color: C.green }}>{money(r.amount, r.currency, 2)}</T>
             </View>
             {r.client ? <Mu>{r.client}</Mu> : null}
             <Mu>
@@ -117,14 +118,14 @@ function StatementSheet({ token, onClose }: { token: string | null; onClose: () 
       const e = escapeHtml;
       const stampText = s.status === "paid" ? "PAID" : s.status === "authorised" ? "AUTHORISED BY THE MD" : s.status === "blocked" ? "ON HOLD" : "";
       const html = `<!doctype html><html><head><meta charset="utf-8"><style>
-body{font-family:Helvetica,Arial,sans-serif;color:#16202b;margin:36px;font-size:12px}
-h1{font-size:22px;margin:0}.id{color:#7a838d;margin:4px 0 18px}.stamp{display:inline-block;border:2px solid #2e6b3f;color:#2e6b3f;padding:3px 8px;font-weight:700;margin-left:8px;font-size:11px}
-table{width:100%;border-collapse:collapse;margin:8px 0}td,th{padding:6px 4px;border-bottom:1px solid #e3e6ea;text-align:left}.n{text-align:right}.tot td{font-weight:700;border-top:2px solid #16202b}
+body{font-family:Helvetica,Arial,sans-serif;color:#1E2D44;margin:36px;font-size:12px}
+h1{font-size:22px;margin:0}.id{color:#7a838d;margin:4px 0 18px}.stamp{display:inline-block;border:2px solid #137F4E;color:#137F4E;padding:3px 8px;font-weight:700;margin-left:8px;font-size:11px}
+table{width:100%;border-collapse:collapse;margin:8px 0}td,th{padding:6px 4px;border-bottom:1px solid #e3e6ea;text-align:left}.n{text-align:right}.tot td{font-weight:700;border-top:2px solid #1E2D44}
 .meta td:first-child{color:#7a838d;width:120px}h2{font-size:13px;margin:18px 0 4px}.box{border:1px solid #e3e6ea;padding:10px;margin-top:12px;border-radius:6px}.mu{color:#7a838d}
 </style></head><body>
 <h1>Curator payout statement${stampText ? `<span class="stamp">${stampText}</span>` : ""}</h1><div class="id">${e(number)}</div>
 <table class="meta">
-<tr><td>Curator</td><td>${e(s.curator)}${s.tier ? ` · ${e(s.tier)}` : ""}</td></tr>
+<tr><td>Curator</td><td>${e(s.curator)}</td></tr>
 <tr><td>Basis</td><td>Curator agreement · mark-up on the signed version</td></tr>
 <tr><td>Trip</td><td>${e(s.trip)}${last ? e(last.label) : ""}${s.client ? ` · ${e(s.client)}` : ""}</td></tr>
 <tr><td>Last flight</td><td>${s.lastFlight ? e(dayText(s.lastFlight)) : "—"}</td></tr>
@@ -179,7 +180,7 @@ ${s.versions
         <View>
           <T bold>{number}</T>
           {s.status === "paid" ? <Pill tone="ok">PAID</Pill> : s.status === "authorised" ? <Pill tone="inf">AUTHORISED BY THE MD</Pill> : s.status === "blocked" ? <Pill tone="bad">ON HOLD</Pill> : null}
-          <Row first label={<Mu>Curator</Mu>} value={`${s.curator}${s.tier ? ` · ${s.tier}` : ""}`} />
+          <Row first label={<Mu>Curator</Mu>} value={s.curator} />
           <Row label={<Mu>Trip</Mu>} value={`${s.trip}${last ? last.label : ""}${s.client ? ` · ${s.client}` : ""}`} />
           <Row label={<Mu>Last flight</Mu>} value={s.lastFlight ? dayText(s.lastFlight) : "—"} />
           <Row label={<Mu>Ready</Mu>} value={s.readyAt ? `${dayText(s.readyAt)} · 7 days after the last flight` : s.reason || "—"} />

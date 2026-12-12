@@ -35,18 +35,20 @@ export function appRouteFor(href: string): string | null {
       return id ? `/clients/${encodeURIComponent(id)}` : "/clients";
     case "messages": {
       const about = params.get("about");
-      return about ? `/inbox?about=${encodeURIComponent(about)}` : "/inbox";
+      return about ? `/conversation/${encodeURIComponent(about)}` : "/inbox";
     }
     case "earnings":
       return "/earnings";
     case "documents":
       return "/documents";
     case "tokens":
-      return "/tokens";
+    case "wallet":
+      return "/wallet";
     case "estimate":
       return "/estimate";
     case "introductions":
-      return "/introductions";
+    case "referral":
+      return "/referral";
     default:
       void sub;
       return null;

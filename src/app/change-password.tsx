@@ -1,10 +1,12 @@
+import { useTheme } from "@/theme/ThemeProvider";
 import React, { useState } from "react";
 import { api, saveSession } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { Button, Card, Field, LinkText, Mu, Notice, Screen, T, toast } from "@/components/ui";
+import { Button, Card, Field, Mu, Notice, Screen, T, toast , GradientButton } from "@/components/ui";
 
 /** First sign-in with a password someone else set: choose your own before anything else opens. */
 export default function ChangePassword() {
+  useTheme();
   const { passwordChanged, signOut } = useAuth();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -38,11 +40,9 @@ export default function ChangePassword() {
         <Field label="New password" value={next} onChangeText={setNext} secureTextEntry autoCapitalize="none" hint="At least 8 characters." />
         <Field label="Repeat the new password" value={repeat} onChangeText={setRepeat} secureTextEntry autoCapitalize="none" onSubmitEditing={submit} />
         {error ? <Notice tone="bad">{error}</Notice> : null}
-        <Button title={busy ? "Saving…" : "Save password"} variant="primary" onPress={submit} disabled={busy} full />
+        <GradientButton title={busy ? "Saving…" : "Save password"} onPress={submit} disabled={busy} busy={busy} />
       </Card>
-      <Mu style={{ textAlign: "center" }}>
-        <LinkText onPress={signOut}>Sign out</LinkText>
-      </Mu>
+      <Button title="Sign out" variant="ghost" onPress={signOut} full />
     </Screen>
   );
 }

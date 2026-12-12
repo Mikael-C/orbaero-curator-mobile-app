@@ -5,6 +5,7 @@
 import { Platform } from "react-native";
 import { File, Paths } from "expo-file-system";
 import * as DocumentPicker from "expo-document-picker";
+import * as ImagePicker from "expo-image-picker";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 
@@ -59,6 +60,21 @@ export async function pickFile(opts: { types: string[]; maxBytes: number }): Pro
   const size = a.size || Math.floor((base64.length * 3) / 4);
   if (size > opts.maxBytes) throw new Error(`The file is larger than ${Math.round(opts.maxBytes / 1024 / 1024)} MB.`);
   return { name: a.name, dataUrl: `data:${mimeType};base64,${base64}`, size, mimeType };
+}
+
+/** Takes a photo with the camera (signed copy, transfer proof, passport page); null if cancelled or refused. */
+export async function takePhoto(opts: { maxBytes: number; name?: string }): Promise<PickedFile | null> {
+  const perm = await ImagePicker.requestCameraPermissionsAsync();
+  if (!perm.granted) throw new Error("Camera access is off. Allow it in the phone's settings, or choose a file.");
+  const res = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 0.6, base64: true, exif: false });
+  if (res.canceled || !res.assets?.length) return null;
+  const a = res.assets[0];
+  const mimeType = a.mimeType || "image/jpeg";
+  const base64 = a.base64 || (await new File(a.uri).base64());
+  const size = Math.floor((base64.length * 3) / 4);
+  if (size > opts.maxBytes) throw new Error(`The photo is larger than ${Math.round(opts.maxBytes / 1024 / 1024)} MB. Try again with less detail.`);
+  const name = `${opts.name || "photo"}-${new Date().toISOString().slice(0, 10)}.jpg`;
+  return { name, dataUrl: `data:${mimeType};base64,${base64}`, size, mimeType };
 }
 
 function guessMime(name: string) {

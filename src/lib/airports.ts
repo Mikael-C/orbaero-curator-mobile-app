@@ -18,7 +18,7 @@ export interface Airport {
   lng?: number;
 }
 
-const CACHE_NAME = "orbelo-airports-v1.json";
+const CACHE_NAME = "orbaero-airports-v1.json";
 const MAX_AGE = 7 * 24 * 3600 * 1000;
 
 let directory: Airport[] | null = null;

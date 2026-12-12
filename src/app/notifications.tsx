@@ -1,3 +1,4 @@
+import { useTheme } from "@/theme/ThemeProvider";
 import React, { useCallback, useEffect, useState } from "react";
 import { FlatList, Pressable, RefreshControl, View } from "react-native";
 import { api, type BellItem } from "@/lib/api";
@@ -9,6 +10,7 @@ import { C } from "@/components/theme";
 
 /** The bell (web: NotificationBell): the last events for you, newest first, each opening its record. */
 export default function Notifications() {
+  useTheme();
   const [items, setItems] = useState<BellItem[] | null>(null);
   const [unread, setUnread] = useState(0);
   const [error, setError] = useState<string | null>(null);
