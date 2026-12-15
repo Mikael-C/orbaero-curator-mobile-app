@@ -17,6 +17,8 @@ import { useTheme } from "@/theme/ThemeProvider";
 import { F } from "@/theme/typography";
 import { NameFields } from "./fields";
 import { C } from "./theme";
+import { AircraftPhoto } from "./AircraftPhoto";
+import { optionPhoto, optionSpecs, optionTitle, type QuoteOption } from "@/lib/quoteTypes";
 
 /* ───────────── conversation with the desk ───────────── */
 
@@ -136,10 +138,18 @@ export function MessageDeskLink({ threadKey, unread, label = "Message desk" }: {
 
 /* ───────────── confirm a quote ───────────── */
 
+/**
+ * "Client accepts". For a quote with several aircraft options it first asks which option the client chose
+ * (photo, aircraft and client price of each), so the desk rechecks the right aircraft.
+ */
 export function ConfirmQuoteButton({ quoteId, refLabel, onDone, small }: { quoteId: string; refLabel: string; onDone?: () => void; small?: boolean }) {
+  const { p } = useTheme();
   const [busy, setBusy] = useState(false);
-  const go = async () => {
-    if (busy) return;
+  const [options, setOptions] = useState<QuoteOption[] | null>(null);
+  const [pick, setPick] = useState<string>("");
+  const [optionQuoteId, setOptionQuoteId] = useState(quoteId);
+
+  const sendSingle = async () => {
     if (!(await confirm(`Your client accepts ${refLabel}? The request moves to the availability check: the desk confirms the aircraft with the operator, then the charter agreement follows.`, { title: "Client accepts", ok: "Yes, client accepts" }))) return;
     setBusy(true);
     try {
@@ -152,10 +162,96 @@ export function ConfirmQuoteButton({ quoteId, refLabel, onDone, small }: { quote
       setBusy(false);
     }
   };
-  return small ? (
-    <Button title={busy ? "Sending…" : "Client accepts"} variant="gold" small onPress={go} disabled={busy} />
-  ) : (
-    <GradientButton title={busy ? "Sending…" : "Client accepts"} compact onPress={go} disabled={busy} busy={busy} />
+
+  const go = async () => {
+    if (busy) return;
+    setBusy(true);
+    let list: QuoteOption[] = [];
+    try {
+      const res = await api.curator.quote(quoteId);
+      const q = res?.data;
+      if (q?.id) setOptionQuoteId(String(q.id));
+      if (q?.kind === "options" && Array.isArray(q.options)) list = (q.options as QuoteOption[]).filter((o) => !o.closed);
+    } catch {
+      // Could not read the quote: confirm it as one quote, as before
+    }
+    setBusy(false);
+    if (list.length > 1) {
+      setPick((list.find((o) => o.recommended) || list[0]).letter);
+      setOptions(list);
+      return;
+    }
+    if (list.length === 1) {
+      setPick(list[0].letter);
+      setOptions(list);
+      return;
+    }
+    await sendSingle();
+  };
+
+  const sendOption = async () => {
+    if (!pick || busy) return;
+    setBusy(true);
+    try {
+      const res = await api.curator.confirmQuote(optionQuoteId, pick);
+      toast(`Option ${pick} of ${refLabel} accepted. The desk is checking availability; the charter agreement follows.`);
+      setOptions(null);
+      onDone?.();
+      if (res?.data?.id && String(res.data.id) !== optionQuoteId) router.push(`/quotes/${encodeURIComponent(String(res.data.id))}`);
+    } catch (err: any) {
+      toast(err?.message || "The choice could not be sent.", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      {small ? (
+        <Button title={busy ? "Sending…" : "Client accepts"} variant="gold" small onPress={go} disabled={busy} />
+      ) : (
+        <GradientButton title={busy ? "Sending…" : "Client accepts"} compact onPress={go} disabled={busy} busy={busy} />
+      )}
+      <Sheet
+        visible={Boolean(options)}
+        title={`Which option did your client choose? · ${refLabel}`}
+        onClose={() => !busy && setOptions(null)}
+        footer={<GradientButton title={busy ? "Sending…" : pick ? `Client accepts option ${pick}` : "Choose an option"} onPress={sendOption} disabled={!pick || busy} busy={busy} />}
+      >
+        <Mu style={{ marginBottom: 12 }}>The desk rechecks that aircraft with the operator, then the charter agreement follows. The other options close.</Mu>
+        {(options || []).map((o) => {
+          const on = pick === o.letter;
+          return (
+            <Pressable
+              key={o.letter}
+              onPress={() => setPick(o.letter)}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: on }}
+              accessibilityLabel={`Option ${o.letter}, ${optionTitle(o)}, ${money(o.clientTotal, o.currency, 2)}`}
+              style={{ flexDirection: "row", gap: 12, alignItems: "center", padding: 10, marginBottom: 10, borderRadius: 16, borderWidth: on ? 2 : 1, borderColor: on ? p.gold : p.border, backgroundColor: p.surface }}
+            >
+              <AircraftPhoto uri={optionPhoto(o)} name={o.aircraft} height={64} radius={10} compact style={{ width: 92 }} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <Text style={{ fontFamily: F.body700, fontSize: 14, color: p.text }}>Option {o.letter}</Text>
+                  {o.recommended ? <Pill tone="gold">Recommended</Pill> : null}
+                </View>
+                <Text style={{ fontFamily: F.body600, fontSize: 13, color: p.text, marginTop: 2 }} numberOfLines={2}>
+                  {optionTitle(o)}
+                </Text>
+                <Text style={{ fontFamily: F.body500, fontSize: 11, color: p.textMuted }} numberOfLines={2}>
+                  {optionSpecs(o)}
+                </Text>
+                <Text style={{ fontFamily: F.mono700, fontSize: 14, color: p.goldText, marginTop: 4 }}>{money(o.clientTotal, o.currency, 2)}</Text>
+              </View>
+              <View style={{ width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: on ? p.gold : p.border, alignItems: "center", justifyContent: "center" }}>
+                {on ? <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: p.gold }} /> : null}
+              </View>
+            </Pressable>
+          );
+        })}
+      </Sheet>
+    </>
   );
 }
 

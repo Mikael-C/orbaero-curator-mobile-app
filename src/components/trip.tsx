@@ -1,6 +1,6 @@
 /** Curator trip page pieces: passengers per leg, the client trip page, and asking the desk to cancel. */
 import React, { useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { ActivityIndicator, Image, Pressable, ScrollView, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import * as WebBrowser from "expo-web-browser";
 import { api, type ClientLinkState } from "@/lib/api";
@@ -17,6 +17,29 @@ import { C } from "./theme";
 
 /* ───────────── passengers per leg ───────────── */
 
+/** A passport photo sent from the app and where the desk stands with it. */
+export interface PassportScanInfo {
+  id: string;
+  personKey: string;
+  personName: string;
+  fileName?: string;
+  status: "new" | "verified" | "rejected" | "sending";
+  note?: string;
+  createdAt: string;
+  /** The photo just taken, kept on the phone until the list reloads */
+  localUri?: string;
+}
+
+const scanLine = (sc: PassportScanInfo) =>
+  sc.status === "sending"
+    ? "Passport photo sending…"
+    : sc.status === "verified"
+      ? "Passport photo checked by the desk"
+      : sc.status === "rejected"
+        ? `Passport photo not usable${sc.note ? ` · ${sc.note}` : ""} · scan again`
+        : "Passport photo sent · the desk is reading it";
+const scanColor = (sc: PassportScanInfo) => (sc.status === "verified" ? C.green : sc.status === "rejected" ? C.red : C.blue);
+
 const dot = (sev: string) => ({ ok: "#5d9a6c", warn: "#d9a23a", bad: "#c9473e", flown: "#aab1b8" })[sev] || "#aab1b8";
 
 export function LegPassengersPanel({
@@ -25,7 +48,9 @@ export function LegPassengersPanel({
   canEdit,
   isCancelled = false,
   onSave,
-  onScan
+  onScan,
+  scans = [],
+  loadScanImage
 }: {
   legs: LegRow[];
   people: LegPerson[];
@@ -34,6 +59,10 @@ export function LegPassengersPanel({
   onSave: (people: LegPerson[], what: string) => Promise<void>;
   /** Sends a passport photo for the person (or a new passenger when null); the desk verifies it. */
   onScan?: (personKey: string | null, photo: PickedFile) => Promise<void>;
+  /** Passport photos already sent for this trip (newest first) */
+  scans?: PassportScanInfo[];
+  /** Loads a sent photo so the Curator can look at it */
+  loadScanImage?: (scan: PassportScanInfo) => Promise<string>;
 }) {
   const [people, setPeople] = useState<LegPerson[]>(initial);
   const [open, setOpen] = useState<string | null>(null);
@@ -41,7 +70,22 @@ export function LegPassengersPanel({
   const [saving, setSaving] = useState(false);
   const [addError, setAddError] = useState("");
   const [adding, setAdding] = useState(false);
+  const [viewing, setViewing] = useState<{ scan: PassportScanInfo; uri: string | null; error?: string } | null>(null);
   useEffect(() => setPeople(initial), [initial]);
+  const latestScan = (key: string) => scans.find((x) => x.personKey === key) || null;
+  // Photos sent for a passenger not named yet (or one no longer on the trip)
+  const looseScans = scans.filter((x) => !x.personKey || !people.some((pp) => pp.key === x.personKey));
+  const viewScan = async (sc: PassportScanInfo) => {
+    if (sc.localUri) return setViewing({ scan: sc, uri: sc.localUri });
+    if (!loadScanImage) return;
+    setViewing({ scan: sc, uri: null });
+    try {
+      const uri = await loadScanImage(sc);
+      setViewing((v) => (v && v.scan.id === sc.id ? { scan: sc, uri } : v));
+    } catch (err: any) {
+      setViewing((v) => (v && v.scan.id === sc.id ? { scan: sc, uri: null, error: err?.message || "The photo could not be opened." } : v));
+    }
+  };
   const scan = async (personKey: string | null) => {
     if (!onScan) return;
     try {
@@ -138,11 +182,45 @@ export function LegPassengersPanel({
               ) : (
                 <Text style={{ color: C.green, fontSize: 12, marginTop: 2, fontFamily: F.body600 }}>Details complete</Text>
               )}
+              {(() => {
+                const sc = latestScan(pp.key);
+                if (!sc || isCancelled) return null;
+                return (
+                  <Text onPress={() => viewScan(sc)} style={{ color: scanColor(sc), fontSize: 12, marginTop: 3, fontFamily: F.body600 }} numberOfLines={2}>
+                    {scanLine(sc)} · view
+                  </Text>
+                );
+              })()}
             </View>
             <Text style={{ fontFamily: F.body500, fontSize: 11, color: C.mute }}>{legsOf(pp)}</Text>
           </Pressable>
         );
       })}
+      {looseScans.length && !isCancelled ? (
+        <View style={{ padding: 14, borderRadius: 20, backgroundColor: C.card, gap: 8 }}>
+          <T bold>Passport photos sent</T>
+          {looseScans.map((sc) => (
+            <Pressable
+              key={sc.id}
+              onPress={() => viewScan(sc)}
+              accessibilityRole="button"
+              accessibilityLabel={`${sc.personName || "New passenger"}. ${scanLine(sc)}. View photo`}
+              style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 6 }}
+            >
+              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: scanColor(sc) }} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontFamily: F.body600, fontSize: 13, color: C.ink }}>{sc.personName || "New passenger"}</Text>
+                <Text style={{ fontFamily: F.body500, fontSize: 12, color: scanColor(sc) }} numberOfLines={2}>
+                  {scanLine(sc)}
+                  {sc.createdAt ? ` · ${dayShort(sc.createdAt)}` : ""}
+                </Text>
+              </View>
+              <Text style={{ fontFamily: F.body700, fontSize: 12, color: C.gold }}>View</Text>
+            </Pressable>
+          ))}
+          <Mu>The desk reads each photo and fills in the passenger's details; they show on the passenger here once done.</Mu>
+        </View>
+      ) : null}
       {unnamed.some(Boolean) && canEdit ? (
         <Pressable
           onPress={() => setAdding(true)}
@@ -181,6 +259,38 @@ export function LegPassengersPanel({
         <Field label="Middle name (optional)" value={newName.middle} onChangeText={(v) => setNewName((n) => ({ ...n, middle: v }))} autoCapitalize="words" />
         <Field label="Last name" value={newName.last} onChangeText={(v) => (setNewName((n) => ({ ...n, last: v })), setAddError(""))} autoCapitalize="words" />
         {addError ? <Text style={{ color: C.red, fontFamily: F.body500 }}>{addError}</Text> : <Mu>The passenger is ticked on every leg that still has an unnamed seat; change the legs in their details.</Mu>}
+      </Sheet>
+
+      <Sheet visible={Boolean(viewing)} title={viewing ? `Passport · ${viewing.scan.personName || "new passenger"}` : "Passport"} onClose={() => setViewing(null)}>
+        {viewing ? (
+          <View style={{ gap: 12 }}>
+            <View style={{ height: 260, borderRadius: 16, backgroundColor: C.greyTint, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
+              {viewing.uri && !/^data:application\/pdf/i.test(viewing.uri) ? (
+                <Image source={{ uri: viewing.uri }} style={{ width: "100%", height: "100%" }} resizeMode="contain" accessibilityLabel="Passport photo" />
+              ) : viewing.uri ? (
+                <Mu>PDF sent · the desk opens it on their side.</Mu>
+              ) : viewing.error ? (
+                <Mu style={{ textAlign: "center", paddingHorizontal: 16 }}>{viewing.error}</Mu>
+              ) : (
+                <ActivityIndicator color={C.gold} />
+              )}
+            </View>
+            <Text style={{ fontFamily: F.body600, fontSize: 13, color: scanColor(viewing.scan) }}>{scanLine(viewing.scan)}</Text>
+            {viewing.scan.status === "rejected" && onScan && canEdit ? (
+              <Button
+                title="Scan again"
+                icon="camera"
+                variant="outline"
+                onPress={() => {
+                  const key = viewing.scan.personKey && people.some((pp) => pp.key === viewing.scan.personKey) ? viewing.scan.personKey : null;
+                  setViewing(null);
+                  scan(key);
+                }}
+                full
+              />
+            ) : null}
+          </View>
+        ) : null}
       </Sheet>
 
       <PassengerDetailsSheet

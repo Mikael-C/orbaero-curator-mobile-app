@@ -60,14 +60,23 @@ export interface TripRow {
   commissionPaid?: boolean;
 }
 
+/**
+ * A trip is booked only once the charter agreement is signed and the desk has confirmed it. Until then the
+ * client's acceptance, the availability check, the agreement and the signed copy all stay on the quote.
+ */
+export function isBookedRow(row: Pick<RequestRow, "kind" | "deal">): boolean {
+  return row.kind === "trip" || row.deal?.state === "booked";
+}
+
 /** Status word and chip kind for a request card. */
 export function requestStatus(row: RequestRow): { label: string; kind: StatusKind } {
   const opts = row.options || 0;
   const state = row.deal?.state || "";
-  if (row.status === "confirmed") return { label: "Booked", kind: "booked" };
+  if (isBookedRow(row)) return { label: "Booked", kind: "booked" };
   if (state === "agreement_sent") return { label: "Agreement ready", kind: "action" };
   if (state === "signed_uploaded") return { label: "Signed · desk confirming", kind: "waiting" };
   if (state === "confirmed" || state === "rechecking") return { label: "Availability check", kind: "waiting" };
+  if (row.status === "confirmed") return { label: "Client accepted", kind: "waiting" };
   if (row.status === "quoted") return { label: opts > 1 ? `${opts} options · choose` : "Quote ready", kind: "quote" };
   if (row.status === "expired") return { label: "Expired", kind: "locked" };
   return { label: "Waiting for quote", kind: "waiting" };

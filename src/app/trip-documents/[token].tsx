@@ -7,6 +7,7 @@ import { dayShort, dayText, money, refText, type Ref } from "@/lib/format";
 import { legInfo, type LegPerson, type LegRow } from "@/lib/legPassengers";
 import { placesOf } from "@/lib/places";
 import { useLoad } from "@/lib/useLoad";
+import { shareQuotePdf } from "@/lib/quotePdf";
 import { useTheme } from "@/theme/ThemeProvider";
 import { alpha, brand } from "@/theme/tokens";
 import { F } from "@/theme/typography";
@@ -167,7 +168,16 @@ export default function TripDocuments() {
       },
       sharePdf: async () => {
         if (d.file) await openCuratorFile(d.bookingId, d.file);
-        else {
+        else if (d.docType === "quotation") {
+          // The client quote is made on the phone (client price only, no mark-up)
+          try {
+            const r = await api.curator.quote(d.bookingId);
+            if (!r?.data) throw new Error("The quote could not be loaded.");
+            await shareQuotePdf(r.data);
+          } catch (err: any) {
+            toast(err?.message || "The PDF could not be made.", "error");
+          }
+        } else {
           setShare(null);
           openPortalDocument(tripPath, `${title} ${reference}`.trim());
         }

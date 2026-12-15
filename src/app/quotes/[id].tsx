@@ -1,90 +1,19 @@
 import { useTheme } from "@/theme/ThemeProvider";
 import React, { useEffect, useRef, useState } from "react";
-import { Image, Pressable, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { Stack, router, useLocalSearchParams, type Href } from "expo-router";
 import { api } from "@/lib/api";
 import { emit } from "@/lib/events";
-import { DECLINE_REASONS, money, refText, type Ref } from "@/lib/format";
+import { DECLINE_REASONS, money, refText } from "@/lib/format";
+import { shareQuotePdf } from "@/lib/quotePdf";
+import { optionPhoto, optionSpecs, optionTitle, totalFlying, type OptionLeg, type QuoteData, type QuoteOption } from "@/lib/quoteTypes";
 import { useLoad } from "@/lib/useLoad";
 import { Actions, Button, Card, Field, H1, LinkText, LoadState, Mu, Notice, Pill, RefId, Row, Screen, Select, Sub, T, confirm, toast } from "@/components/ui";
-import { AgreementCard, BreakdownTable, MessageDeskLink, openPortalDocument, type BreakdownRow, type CuratorAgreement } from "@/components/curator";
+import { AgreementCard, BreakdownTable, MessageDeskLink, openPortalDocument } from "@/components/curator";
+import { AircraftPhoto } from "@/components/AircraftPhoto";
 import { C } from "@/components/theme";
+import { F } from "@/theme/typography";
 
-interface OptionLeg {
-  n: number;
-  route: string;
-  date: string;
-  pax: number;
-  departs: string;
-  arrives: string;
-  dayOffset?: number;
-  flightTime: string;
-  minutes?: number | null;
-  estimated?: boolean;
-  aircraft: string;
-  category: string;
-  year: number | null;
-  seats: number | null;
-  lavatory: boolean;
-  image: string;
-}
-interface QuoteData {
-  id: string;
-  mongoId: string;
-  ref: Ref;
-  title: string;
-  client: string;
-  owner: string;
-  departure: string;
-  pax: number;
-  expires: string;
-  isExpired: boolean;
-  flight: { route: string; aircraft: string; luggage: string; departs: string; arrives: string; services: string };
-  legs?: { n: number; route: string; date: string; departs: string; arrives: string; pax: number; requestedPax?: number | null; aircraft: string; flightTime?: string }[];
-  price: { net: number; marginPct: number; margin: number; client: number; currency: string };
-  kind?: "single" | "options";
-  options?: {
-    letter: string;
-    aircraft: string;
-    category: string;
-    year: number | null;
-    seats: number | null;
-    lavatory: boolean;
-    image: string;
-    sameAircraft: boolean;
-    legs: { legNo: number; aircraft: string; category: string }[];
-    clientTotal: number;
-    curatorMarkup: number;
-    currency: string;
-    recommended: boolean;
-    closed: boolean;
-    aircraftText?: string;
-    legPlan?: OptionLeg[];
-  }[];
-  chosenOption?: string | null;
-  versions: { label: string; text: string; when: string; id: string }[];
-  state: {
-    confirmedAt: string | null;
-    booked: boolean;
-    tripHref: string | null;
-    isLatest: boolean;
-    latestHref: string;
-    changesUsed: number;
-    freeChangesLeft: number;
-    recheck?: "pending" | "available" | "not_available" | null;
-    agreementSent?: boolean;
-    declined?: { at: string; reason: string; note: string; by: string } | null;
-    signPath?: string | null;
-  };
-  agreement?: CuratorAgreement | null;
-  breakdown?: BreakdownRow[] | null;
-}
-
-const totalFlying = (legs: OptionLeg[]) => {
-  const m = legs.reduce((a, l) => a + (Number(l.minutes) || 0), 0);
-  if (!m) return "";
-  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`;
-};
 const appHref = (h?: string | null) => {
   const m = String(h || "").match(/^\/agent\/(quotes|trips|requests)\/([^/?#]+)/);
   return m ? `/${m[1]}/${m[2]}` : "";
@@ -104,6 +33,7 @@ export default function QuoteDetail() {
   const [working, setWorking] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: "ok" | "err"; text: string; newRequest?: boolean } | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
 
   // Opening the quote reads the desk's messages about it, so the Requests count drops
   const readKey = useRef("");
@@ -250,111 +180,34 @@ export default function QuoteDetail() {
       ) : null}
 
       {isOptions ? (
-        <Card title="Options">
-          {optList.map((o) => {
-            const on = shown?.letter === o.letter;
-            const photo = o.image || o.legPlan?.find((l) => l.image)?.image || "";
-            return (
-              <Pressable
-                key={o.letter}
-                onPress={() => setPicked(o.letter)}
-                style={{ borderWidth: on ? 2 : 1, borderColor: on ? C.gold : C.line, borderRadius: 12, padding: 12, marginBottom: 10, opacity: o.closed ? 0.5 : 1, backgroundColor: C.white }}
-              >
-                <View style={{ height: 120, borderRadius: 8, backgroundColor: C.greyTint, overflow: "hidden", alignItems: "center", justifyContent: "center", marginBottom: 8 }}>
-                  {photo ? <Image source={{ uri: photo }} style={{ width: "100%", height: "100%" }} resizeMode="cover" /> : <Mu>Photo follows</Mu>}
-                </View>
-                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    <T bold>Option {o.letter}</T>
-                    {o.recommended ? <Pill tone="gold">Recommended</Pill> : null}
-                  </View>
-                  {o.closed ? <Mu>Not chosen</Mu> : null}
-                </View>
-                <T>{o.aircraftText || (o.sameAircraft ? o.aircraft : o.legs.map((l) => `Leg ${l.legNo}: ${l.aircraft}`).join(" · "))}</T>
-                <Mu>
-                  {(() => {
-                    const plan = o.legPlan || [];
-                    const names = new Set(plan.map((l) => l.aircraft).filter(Boolean));
-                    if (plan.length > 1 && names.size > 1) return `${names.size} aircraft · ${totalFlying(plan) ? `${totalFlying(plan)} flying in all` : "leg by leg below"}`;
-                    const first = plan[0];
-                    return [first?.category || o.category, first?.year || o.year ? `built ${first?.year || o.year}` : "", first?.seats || o.seats ? `${first?.seats || o.seats} seats` : "", o.lavatory ? "enclosed lavatory" : "no lavatory"]
-                      .filter(Boolean)
-                      .join(" · ");
-                  })()}
-                </Mu>
-                <Mu style={{ color: on ? C.gold : C.mute }}>{on ? "Details shown below" : "Tap to see the details"}</Mu>
-                <Row label={<Mu>Client price</Mu>} value={<T bold style={{ color: C.gold }}>{money(o.clientTotal, o.currency, 2)}</T>} />
-                <Row label={<Mu>Your mark-up</Mu>} value={money(o.curatorMarkup, o.currency, 2)} />
-                {!o.closed ? (
-                  q.isExpired ? (
-                    <Button title="Ask the desk to renew" onPress={() => router.push(`/conversation/${encodeURIComponent(q.id || q.mongoId)}`)} full />
-                  ) : (
-                    <Button title={working === `choose-${o.letter}` ? "Sending…" : `Choose option ${o.letter}`} variant="gold" disabled={locked || working !== null} onPress={() => choose(o.letter)} full />
-                  )
-                ) : null}
-              </Pressable>
-            );
-          })}
+        <Card title={`${optList.length} options`}>
+          <Mu style={{ marginBottom: 10 }}>Tap an option to see its flights. Each option is priced for the whole trip.</Mu>
+          {optList.map((o) => (
+            <OptionCard
+              key={o.letter}
+              o={o}
+              on={shown?.letter === o.letter}
+              chosen={q.chosenOption === o.letter}
+              onPress={() => setPicked(o.letter)}
+              action={
+                o.closed ? null : q.isExpired ? (
+                  <Button title="Ask the desk to renew" onPress={() => router.push(`/conversation/${encodeURIComponent(q.id || q.mongoId)}`)} full />
+                ) : q.chosenOption === o.letter ? null : (
+                  <Button title={working === `choose-${o.letter}` ? "Sending…" : `Choose option ${o.letter}`} variant="gold" disabled={locked || working !== null} onPress={() => choose(o.letter)} full />
+                )
+              }
+            />
+          ))}
         </Card>
       ) : null}
 
-      {isOptions && shown ? (
-        <Card title={`Option ${shown.letter} · leg by leg`}>
-          {(shown.legPlan || []).map((l, i) => {
-            const short = l.seats && l.pax > l.seats;
-            return (
-              <Row
-                key={l.n}
-                first={i === 0}
-                align="flex-start"
-                label={
-                  <View style={{ flexDirection: "row", gap: 10 }}>
-                    <View style={{ width: 72, height: 48, borderRadius: 6, backgroundColor: C.greyTint, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
-                      {l.image ? <Image source={{ uri: l.image }} style={{ width: "100%", height: "100%" }} /> : <Mu style={{ fontSize: 11 }}>No photo</Mu>}
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <T bold>
-                        Leg {l.n} · {l.route}
-                      </T>
-                      <Mu>
-                        {[l.date, l.departs && l.arrives ? `${l.departs} → ${l.arrives}${l.dayOffset ? ` (+${l.dayOffset})` : ""} LT` : l.departs ? `departs ${l.departs} LT` : ""].filter(Boolean).join(" · ")}
-                      </Mu>
-                      <T>{l.aircraft || "Aircraft to be confirmed"}</T>
-                      <Mu>
-                        {[l.flightTime ? `${l.estimated ? "≈ " : ""}${l.flightTime} flying` : "", l.category, l.year ? `built ${l.year}` : "", l.seats ? `${l.seats} seats` : "", l.lavatory ? "enclosed lavatory" : "no lavatory", `${l.pax} pax`]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </Mu>
-                      {short ? (
-                        <Pill tone="warn">
-                          {l.pax} pax · only {l.seats} seats
-                        </Pill>
-                      ) : null}
-                    </View>
-                  </View>
-                }
-              />
-            );
-          })}
-          {(shown.legPlan || []).length === 0 ? <Mu>The legs of this option are not available.</Mu> : null}
-          {totalFlying(shown.legPlan || []) ? (
-            <Row label={<Mu>Flying time, all legs</Mu>} value={`${(shown.legPlan || []).some((l) => l.estimated) ? "≈ " : ""}${totalFlying(shown.legPlan || [])}`} />
-          ) : null}
-          <Row label={<Mu>Your mark-up</Mu>} value={money(shown.curatorMarkup, shown.currency, 2)} />
-          <Row label={<T bold>Client price</T>} value={<T bold style={{ color: C.gold }}>{money(shown.clientTotal, shown.currency, 2)}</T>} />
-          {(shown.legPlan || []).some((l) => l.estimated) ? <Mu>≈ Flying times estimated for this aircraft; the desk confirms the exact times with the agreement.</Mu> : null}
-          {!shown.closed && !q.isExpired ? (
-            <Button title={working === `choose-${shown.letter}` ? "Sending…" : `Choose option ${shown.letter}`} variant="gold" disabled={locked || working !== null} onPress={() => choose(shown.letter)} full style={{ marginTop: 10 }} />
-          ) : null}
-        </Card>
-      ) : null}
-
-      <Card title="Flight">
+      <Card title={isOptions ? "Trip details · all options" : "Flight"}>
         <Row first label={<Mu>Route</Mu>} value={q.flight.route || "—"} />
-        <Row label={<Mu>Aircraft</Mu>} value={isOptions && shown ? `Option ${shown.letter}: ${shown.aircraftText || shown.aircraft}` : q.flight.aircraft || "—"} />
+        {!isOptions ? <Row label={<Mu>Aircraft</Mu>} value={q.flight.aircraft || "—"} /> : null}
+        {q.pax ? <Row label={<Mu>Passengers</Mu>} value={String(q.pax)} /> : null}
         <Row label={<Mu>Luggage</Mu>} value={q.flight.luggage || "—"} />
-        {!(q.legs && q.legs.length > 1) ? <Row label={<Mu>Departs</Mu>} value={q.flight.departs || "—"} /> : null}
-        {!(q.legs && q.legs.length > 1) ? <Row label={<Mu>Arrives</Mu>} value={q.flight.arrives || "—"} /> : null}
+        {!isOptions && !(q.legs && q.legs.length > 1) ? <Row label={<Mu>Departs</Mu>} value={q.flight.departs || "—"} /> : null}
+        {!isOptions && !(q.legs && q.legs.length > 1) ? <Row label={<Mu>Arrives</Mu>} value={q.flight.arrives || "—"} /> : null}
         <Row label={<Mu>Services</Mu>} value={q.flight.services || "—"} />
         {q.legs && q.legs.length > 1 && !isOptions
           ? q.legs.map((l) => (
@@ -408,7 +261,25 @@ export default function QuoteDetail() {
       ) : null}
 
       <Card>
-        <Button title="Client PDF" onPress={() => openPortalDocument(pdfPath, `Quote ${refText(q.ref)}`)} full style={{ marginBottom: 8 }} />
+        <Button
+          title={pdfBusy ? "Making the PDF…" : "Client PDF · share or save"}
+          icon="doc"
+          disabled={pdfBusy}
+          busy={pdfBusy}
+          onPress={async () => {
+            setPdfBusy(true);
+            try {
+              await shareQuotePdf(q);
+            } catch (err: any) {
+              toast(err?.message || "The PDF could not be made.", "error");
+            } finally {
+              setPdfBusy(false);
+            }
+          }}
+          full
+          style={{ marginBottom: 4 }}
+        />
+        <Mu style={{ marginBottom: 10 }}>Shows your client the {isOptions ? "options and their prices" : "aircraft, flights and price"}. Your mark-up is never on it.</Mu>
         <Button title="Ask for a change" disabled={locked || asking} onPress={() => setAsking(true)} full style={{ marginBottom: 8 }} />
         {q.state.booked ? (
           <Button title="Booked · open trip" variant="gold" onPress={() => router.push((appHref(q.state.tripHref) || "/trips") as Href)} full style={{ marginBottom: 8 }} />
@@ -479,5 +350,88 @@ export default function QuoteDetail() {
         ))}
       </Card>
     </Screen>
+  );
+}
+
+/** One option: photo, aircraft, price and mark-up; when open, its flights leg by leg inside the card. */
+function OptionCard({ o, on, chosen, onPress, action }: { o: QuoteOption; on: boolean; chosen: boolean; onPress: () => void; action: React.ReactNode }) {
+  const plan = o.legPlan || [];
+  const total = totalFlying(plan);
+  const names = new Set(plan.map((l) => l.aircraft).filter(Boolean));
+  const perLegAircraft = names.size > 1;
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: on, selected: chosen }}
+      accessibilityLabel={`Option ${o.letter}, ${optionTitle(o)}, client price ${money(o.clientTotal, o.currency, 2)}${o.closed ? ", not chosen" : ""}`}
+      style={{ borderWidth: on || chosen ? 2 : 1, borderColor: on || chosen ? C.gold : C.line, borderRadius: 18, padding: 12, marginBottom: 12, opacity: o.closed ? 0.55 : 1, backgroundColor: C.card }}
+    >
+      <AircraftPhoto uri={optionPhoto(o)} name={o.aircraft || optionTitle(o)} height={on ? 180 : 140} />
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 10, gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 }}>
+          <T bold>Option {o.letter}</T>
+          {o.recommended ? <Pill tone="gold">Recommended</Pill> : null}
+          {chosen ? <Pill tone="ok">Chosen</Pill> : null}
+        </View>
+        {o.closed && !chosen ? <Mu>Not chosen</Mu> : null}
+      </View>
+      <T style={{ marginTop: 4 }}>{optionTitle(o)}</T>
+      <Mu>{optionSpecs(o)}</Mu>
+
+      {on ? (
+        <View style={{ marginTop: 12, borderRadius: 14, backgroundColor: C.greyTint, padding: 12, gap: 10 }}>
+          <Text style={{ fontFamily: F.body700, fontSize: 11, letterSpacing: 1.1, textTransform: "uppercase", color: C.mute }}>Flights with this option</Text>
+          {plan.length === 0 ? <Mu>The flights of this option are not available yet.</Mu> : null}
+          {plan.map((l, i) => (
+            <LegLine key={l.n} l={l} first={i === 0} showAircraft={perLegAircraft} />
+          ))}
+          {total ? (
+            <View style={{ flexDirection: "row", justifyContent: "space-between", borderTopWidth: 1, borderTopColor: C.line, paddingTop: 8 }}>
+              <Mu>Flying time, all legs</Mu>
+              <T bold>{`${plan.some((l) => l.estimated) ? "≈ " : ""}${total}`}</T>
+            </View>
+          ) : null}
+          {plan.some((l) => l.estimated) ? <Mu style={{ fontSize: 11 }}>≈ Estimated for this aircraft; the desk confirms exact times with the agreement.</Mu> : null}
+        </View>
+      ) : (
+        <Mu style={{ color: C.gold, marginTop: 4 }}>{plan.length ? `See the ${plan.length === 1 ? "flight" : `${plan.length} flights`} with this option` : "Tap to see the details"}</Mu>
+      )}
+
+      <View style={{ marginTop: 10 }}>
+        <Row first label={<Mu>Client price</Mu>} value={<T bold style={{ color: C.gold, fontSize: 17 }}>{money(o.clientTotal, o.currency, 2)}</T>} />
+        <Row label={<Mu>Your mark-up</Mu>} value={money(o.curatorMarkup, o.currency, 2)} />
+      </View>
+      {action ? <View style={{ marginTop: 6 }}>{action}</View> : null}
+    </Pressable>
+  );
+}
+
+/** A leg of an option: route, date and local times, flying time, passengers (and its own aircraft when they differ). */
+function LegLine({ l, first, showAircraft }: { l: OptionLeg; first: boolean; showAircraft: boolean }) {
+  const short = l.seats && l.pax > l.seats;
+  return (
+    <View style={{ flexDirection: "row", gap: 10, paddingTop: first ? 0 : 10, borderTopWidth: first ? 0 : 1, borderTopColor: C.line }}>
+      {showAircraft ? <AircraftPhoto uri={l.image} name={l.aircraft} height={48} radius={8} compact style={{ width: 68 }} /> : null}
+      <View style={{ flex: 1, gap: 2 }}>
+        <T bold>
+          Leg {l.n} · {l.route}
+        </T>
+        <Mu>
+          {[l.date, l.departs && l.arrives ? `${l.departs} → ${l.arrives}${l.dayOffset ? ` (+${l.dayOffset})` : ""} LT` : l.departs ? `departs ${l.departs} LT` : ""].filter(Boolean).join(" · ")}
+        </Mu>
+        <Mu>{[l.flightTime ? `${l.estimated ? "≈ " : ""}${l.flightTime} flying` : "", `${l.pax} pax`].filter(Boolean).join(" · ")}</Mu>
+        {showAircraft ? (
+          <Mu>
+            {[l.aircraft || "Aircraft to be confirmed", l.category, l.year ? `built ${l.year}` : "", l.seats ? `${l.seats} seats` : ""].filter(Boolean).join(" · ")}
+          </Mu>
+        ) : null}
+        {short ? (
+          <Pill tone="warn" style={{ alignSelf: "flex-start", marginTop: 4 }}>
+            {`${l.pax} pax · only ${l.seats} seats`}
+          </Pill>
+        ) : null}
+      </View>
+    </View>
   );
 }

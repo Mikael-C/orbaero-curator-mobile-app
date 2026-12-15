@@ -66,7 +66,8 @@ export default function Home() {
       const href = r.requestId ? `/requests/${encodeURIComponent(r.requestId)}` : r.deal?.quoteId ? `/quotes/${encodeURIComponent(r.deal.quoteId)}` : "";
       if (!href) return;
       const state = r.deal?.state || "";
-      if (state === "agreement_sent") out.push({ icon: "doc", tone: "amber", title: "Agreement ready", sub: `${refText(r.ref)} · send the signing link`, action: "Open", href });
+      if (state === "agreement_sent")
+        out.push({ icon: "doc", tone: "amber", title: "Agreement ready", sub: `${refText(r.ref)} · send the signing link`, action: "Open", href: r.deal?.quoteId ? `/quotes/${encodeURIComponent(r.deal.quoteId)}` : href });
       else if (r.status === "quoted" && r.canConfirm) out.push({ icon: "doc", tone: "sky", title: (r.options || 0) > 1 ? "Options ready" : "Quote ready", sub: `${refText(r.ref)} · review with your client`, action: "Open", href });
       else if (r.canUploadSigned) out.push({ icon: "upload", tone: "amber", title: "Upload the signed agreement", sub: refText(r.ref), action: "Open", href });
     });
@@ -78,7 +79,7 @@ export default function Home() {
   const pipeline = [
     { key: "waiting", label: "Waiting for quote", n: counts.waiting ?? (reqs.data?.rows || []).filter((r) => r.status === "waiting").length, color: p.goldText },
     { key: "quoted", label: "Quoted", n: counts.quoted ?? (reqs.data?.rows || []).filter((r) => r.status === "quoted").length, color: p.text },
-    { key: "confirmed", label: "Booked", n: counts.confirmed ?? (reqs.data?.rows || []).filter((r) => r.status === "confirmed").length, color: p.sky }
+    { key: "confirmed", label: "Client accepted", n: counts.confirmed ?? (reqs.data?.rows || []).filter((r) => r.status === "confirmed").length, color: p.sky }
   ];
   const onTheWay = (earnings.data?.rows || []).filter((r) => r.status !== "paid").reduce((a, r) => a + (Number(r.amount) || 0), 0);
   const cur = earnings.data?.currency || earnings.data?.rows?.[0]?.currency || "EUR";

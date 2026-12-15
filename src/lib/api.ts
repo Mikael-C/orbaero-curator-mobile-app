@@ -308,6 +308,8 @@ export const api = {
       request<Res<{ url: string; expiresAt?: string }>>(`/curator/trips/${enc(tripId)}/document-links`, { method: "POST", body: { ...doc, origin: origin() } }),
     scanPassport: (tripId: string, body: { personKey: string | null; image: string; fileName: string }) =>
       request<Res<any>>(`/curator/trips/${enc(tripId)}/passengers/scan`, { method: "POST", body }),
+    passportScanImage: (tripId: string, scanId: string) =>
+      request<Res<{ fileName: string; dataUrl: string }>>(`/curator/trips/${enc(tripId)}/passengers/scans/${enc(scanId)}/image`),
     revokeDocumentLink: (tripId: string, linkId: string) => request<Res<any>>(`/curator/trips/${enc(tripId)}/document-links/${enc(linkId)}`, { method: "DELETE" }),
     estimate: (params: Record<string, string | number | undefined>) => {
       const q = Object.entries(params)

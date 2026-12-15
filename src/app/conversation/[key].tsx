@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, KeyboardAvoidingView, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { FlatList, Platform, Pressable, Text, TextInput, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -19,6 +19,7 @@ import { Bubble } from "@/components/curator";
 import { Icon } from "@/components/icons";
 import { TypingDots } from "@/components/motion";
 import { ErrorBanner, IconButton, PillButton, Skeleton, StatusChip, toast } from "@/components/ui";
+import { KeyboardSafeView } from "@/components/keyboard";
 
 type Msg = ThreadMessage & { system?: boolean };
 const SHOWN = 12;
@@ -103,7 +104,7 @@ export default function Conversation() {
   const alerts = trip ? [trip.missingPassports > 0 ? `${plural(trip.missingPassports, "passport")} missing` : "", (trip.open || 0) > 0 ? `${money(trip.open, trip.currency)} open` : ""].filter(Boolean) : [];
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: p.background }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+    <KeyboardSafeView style={{ flex: 1, backgroundColor: p.background }}>
       <View style={{ paddingTop: insets.top + 10, paddingHorizontal: 16, paddingBottom: 12, gap: 12, borderBottomWidth: 1, borderBottomColor: p.border }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
           <IconButton icon="back" label="Back to inbox" onPress={() => (router.canGoBack() ? router.back() : router.replace("/inbox"))} />
@@ -211,7 +212,7 @@ export default function Conversation() {
           </Pressable>
         </View>
       </View>
-    </KeyboardAvoidingView>
+    </KeyboardSafeView>
   );
 }
 

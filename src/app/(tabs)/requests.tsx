@@ -4,7 +4,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { router, useLocalSearchParams, type Href } from "expo-router";
 import { api } from "@/lib/api";
 import { dayShort, money, plural, refText } from "@/lib/format";
-import { requestStatus, type FilterKey, type RequestRow } from "@/lib/status";
+import { isBookedRow, requestStatus, type FilterKey, type RequestRow } from "@/lib/status";
 import { useLoad } from "@/lib/useLoad";
 import { useTheme } from "@/theme/ThemeProvider";
 import { alpha } from "@/theme/tokens";
@@ -15,14 +15,15 @@ import { DeskSourcing, QuoteJourney, RouteCodes } from "@/components/requestCard
 import { ConfirmQuoteButton, UploadSignedSheet } from "@/components/curator";
 import { Chip, ChipRow, EmptyState, ErrorBanner, PillButton, Screen, Skeleton, StatusChip } from "@/components/ui";
 
-/** Where a row opens: the request detail, or the trip once booked */
+/** Where a row opens: the request detail (the quote lives there until the contract is signed), or the trip once booked */
 const rowHref = (row: RequestRow): string => {
-  if (row.status === "confirmed") {
+  if (isBookedRow(row)) {
     const m = String(row.action?.href || "").match(/^\/agent\/trips\/([^/?#]+)/);
     if (m) return `/trips/${m[1]}`;
     if (row.tripToken) return `/trips/${encodeURIComponent(row.tripToken)}`;
   }
   if (row.requestId) return `/requests/${encodeURIComponent(row.requestId)}`;
+  if (row.deal?.quoteId) return `/quotes/${encodeURIComponent(row.deal.quoteId)}`;
   const m = String(row.action?.href || "").match(/^\/agent\/(quotes|trips|requests)\/([^/?#]+)/);
   return m ? `/${m[1]}/${m[2]}` : "";
 };
@@ -31,7 +32,7 @@ const FILTERS: { key: FilterKey; label: string }[] = [
   { key: "all", label: "All" },
   { key: "waiting", label: "Waiting" },
   { key: "quoted", label: "Quoted" },
-  { key: "confirmed", label: "Booked" },
+  { key: "confirmed", label: "Accepted" },
   { key: "expired", label: "Expired" }
 ];
 
@@ -106,7 +107,8 @@ function RequestCard({ row, onUpload, onChanged }: { row: RequestRow; onUpload: 
   const { p } = useTheme();
   const st = requestStatus(row);
   const href = rowHref(row);
-  const booked = row.status === "confirmed";
+  const booked = isBookedRow(row);
+  const accepted = !booked && row.status === "confirmed";
   const waiting = row.status === "waiting" && !row.deal?.state;
   const thread = String(row.threadKey || row.requestId || "");
   const tokens = row.tokens ?? row.legs;
@@ -133,16 +135,25 @@ function RequestCard({ row, onUpload, onChanged }: { row: RequestRow; onUpload: 
         </Text>
       ) : null}
       {waiting ? <DeskSourcing /> : null}
-      {(booked || row.status === "quoted") && versions.length > 1 ? <QuoteJourney versions={versions} currency={row.currency} /> : null}
+      {(booked || accepted || row.status === "quoted") && versions.length > 1 ? <QuoteJourney versions={versions} currency={row.currency} /> : null}
       {booked && href ? (
         <Pressable onPress={() => router.push(href as Href)} accessibilityRole="button" style={{ minHeight: 48, borderRadius: 16, backgroundColor: p.surface2, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 }}>
           <Text style={{ fontFamily: F.body700, fontSize: 14, color: p.text }}>Open trip folio</Text>
           <Icon name="arrow" size={16} color={p.text} strokeWidth={2.2} />
         </Pressable>
       ) : null}
-      {!booked && (row.canConfirm || row.canUploadSigned) ? (
+      {!booked && (row.canConfirm || row.canUploadSigned || row.deal?.state === "agreement_sent") ? (
         <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-          {row.canConfirm && row.deal?.quoteId && !((row.options || 0) > 1) ? <ConfirmQuoteButton quoteId={row.deal.quoteId} refLabel={refText(row.ref)} onDone={onChanged} small /> : null}
+          {row.canConfirm && row.deal?.quoteId ? (
+            (row.options || 0) > 1 ? (
+              <PillButton title={`Choose 1 of ${row.options} options`} onPress={() => router.push(`/quotes/${encodeURIComponent(row.deal!.quoteId!)}`)} />
+            ) : (
+              <ConfirmQuoteButton quoteId={row.deal.quoteId} refLabel={refText(row.ref)} onDone={onChanged} small />
+            )
+          ) : null}
+          {row.deal?.state === "agreement_sent" && row.deal.quoteId ? (
+            <PillButton title="Open agreement" icon="doc" onPress={() => router.push(`/quotes/${encodeURIComponent(row.deal!.quoteId!)}`)} />
+          ) : null}
           {row.canUploadSigned ? <PillButton title="Upload signed agreement" icon="upload" onPress={onUpload} /> : null}
         </View>
       ) : null}
@@ -164,7 +175,7 @@ function RequestCard({ row, onUpload, onChanged }: { row: RequestRow; onUpload: 
       {thread && href ? <View style={{ width: 1, backgroundColor: p.border }} /> : null}
       {href ? (
         <Pressable onPress={() => router.push(href as Href)} accessibilityRole="button" style={{ flex: 1, minHeight: 48, alignItems: "center", justifyContent: "center" }}>
-          <Text style={{ fontFamily: F.body600, fontSize: 13, color: p.textMuted }}>{row.status === "quoted" ? "View quote" : "View details"}</Text>
+          <Text style={{ fontFamily: F.body600, fontSize: 13, color: p.textMuted }}>{row.status === "quoted" || accepted ? "View quote" : "View details"}</Text>
         </Pressable>
       ) : null}
     </View>

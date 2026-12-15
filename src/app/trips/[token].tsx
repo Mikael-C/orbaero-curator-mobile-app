@@ -15,7 +15,7 @@ import { Icon } from "@/components/icons";
 import { LiveDot, Rise } from "@/components/motion";
 import { ShareSheet, type ShareSpec } from "@/components/sheets";
 import { TicketCard } from "@/components/TicketCard";
-import { CancelTripCard, ClientTripPageCard, LegPassengersPanel } from "@/components/trip";
+import { CancelTripCard, ClientTripPageCard, LegPassengersPanel, type PassportScanInfo } from "@/components/trip";
 import {
   Button,
   DateField,
@@ -63,6 +63,7 @@ interface TripData {
   commission: { pct: number; amount: number; currency: string; note: string; breakdown?: BreakdownRow[] | null };
   legs?: { from: string; to: string; date: string; departs: string; arrives: string }[];
   paxLegs?: { legs: LegRow[]; people: LegPerson[] };
+  passportScans?: PassportScanInfo[];
   clientLink?: ClientLinkState | null;
   threadKey?: string;
 }
@@ -83,6 +84,13 @@ export default function TripDetail() {
   const [cancelling, setCancelling] = useState(false);
   const [share, setShare] = useState<ShareSpec | null>(null);
   const [proofChoice, setProofChoice] = useState(false);
+  // Photos sent in this visit show at once, before the server list catches up
+  const [sentScans, setSentScans] = useState<PassportScanInfo[]>([]);
+  const scans = useMemo(() => {
+    const server = t?.passportScans || [];
+    const pending = sentScans.filter((x) => !server.some((y) => y.id === x.id));
+    return [...pending, ...server];
+  }, [t?.passportScans, sentScans]);
 
   const paxLegs = paxSaved || t?.paxLegs || null;
   const infos = useMemo(() => (paxLegs ? paxLegs.legs.map((_, i) => legInfo(paxLegs.legs, paxLegs.people, i)) : []), [paxLegs]);
@@ -167,7 +175,12 @@ export default function TripDetail() {
   };
 
   const tripPath = `/agent/trips/${encodeURIComponent(t.token)}`;
-  const openDoc = (d: TripData["documents"][number]) => (d.file ? openCuratorFile(d.bookingId, d.file) : openPortalDocument(tripPath, d.label));
+  const openDoc = (d: TripData["documents"][number]) => {
+    if (d.file) return openCuratorFile(d.bookingId, d.file);
+    // The quote and an agreement still to sign open on the quote screen in the app
+    if (d.docType === "quotation" || d.docType === "charter_agreement") return router.push(`/quotes/${encodeURIComponent(d.bookingId)}`);
+    openPortalDocument(tripPath, d.label);
+  };
 
   return (
     <Screen topInset gap={16} refreshing={refreshing} onRefresh={onRefresh}>
@@ -278,12 +291,32 @@ export default function TripDetail() {
                   throw err;
                 }
               }}
+              scans={scans}
+              loadScanImage={async (sc) => {
+                const r = await api.curator.passportScanImage(t.bookingId || t.token, sc.id);
+                if (!r?.data?.dataUrl) throw new Error("The photo could not be opened.");
+                return r.data.dataUrl;
+              }}
               onScan={async (personKey, photo) => {
+                const person = paxLegs?.people.find((x) => x.key === personKey);
+                const tempId = `local-${Date.now().toString(36)}`;
+                const local: PassportScanInfo = {
+                  id: tempId,
+                  personKey: personKey || "",
+                  personName: person?.name || "",
+                  status: "sending",
+                  createdAt: new Date().toISOString(),
+                  localUri: photo.dataUrl
+                };
+                setSentScans((list) => [local, ...list]);
                 try {
-                  await api.curator.scanPassport(t.bookingId || t.token, { personKey, image: photo.dataUrl, fileName: photo.name });
-                  toast("Passport sent. The desk reads and verifies it.");
+                  const r = await api.curator.scanPassport(t.bookingId || t.token, { personKey, image: photo.dataUrl, fileName: photo.name });
+                  const id = String(r?.data?.id || tempId);
+                  setSentScans((list) => list.map((x) => (x.id === tempId ? { ...x, id, status: "new" } : x)));
+                  toast("Passport photo sent. The desk reads it and fills in the details.");
                   reload("silent");
                 } catch (err: any) {
+                  setSentScans((list) => list.filter((x) => x.id !== tempId));
                   if (err?.status === 404) toast("Passport scanning is not switched on yet. Type the details instead.", "error");
                   else throw err;
                 }

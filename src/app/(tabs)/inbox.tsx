@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { LayoutAnimation, Platform, Pressable, ScrollView, Text, UIManager, View } from "react-native";
 import { router } from "expo-router";
 import { api, type ThreadMessage, type ThreadTopic } from "@/lib/api";
 import { when } from "@/lib/format";
+import { getItem, setItem } from "@/lib/storage";
 import { placesOf } from "@/lib/places";
 import type { RequestRow, TripRow } from "@/lib/status";
 import { activeState, buildThreads, isActive, needsAction, type Thread } from "@/lib/threads";
@@ -10,10 +11,21 @@ import { useLoad } from "@/lib/useLoad";
 import { useTheme } from "@/theme/ThemeProvider";
 import { alpha } from "@/theme/tokens";
 import { F, type as TY } from "@/theme/typography";
+import { Icon } from "@/components/icons";
 import { LiveDot, Rise } from "@/components/motion";
 import { Chip, ChipRow, EmptyState, ErrorBanner, Screen, SearchInput, Skeleton, initialsOf, statusColor } from "@/components/ui";
 
 type Filter = "All" | "Needs action" | "Requests" | "Trips" | "General";
+
+/** Which client groups the Curator closed, kept on the phone so the inbox opens the way they left it. */
+const COLLAPSED_KEY = "orbaero_inbox_collapsed";
+if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental) {
+  try {
+    UIManager.setLayoutAnimationEnabledExperimental(true);
+  } catch {
+    /* not needed on the new architecture */
+  }
+}
 type InboxData = { messages: ThreadMessage[]; unread: number; topics: ThreadTopic[]; desk?: { status?: string } };
 
 /** 05 Desk inbox: search, filters, Active now, conversations grouped by client (one per request or trip). */
@@ -24,6 +36,42 @@ export default function Inbox() {
   const trips = useLoad<TripRow[]>(() => api.curator.trips(), []);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("All");
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    let alive = true;
+    getItem(COLLAPSED_KEY)
+      .then((raw) => {
+        if (!alive || !raw) return;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") setCollapsed(parsed);
+        } catch {
+          /* ignore a damaged value */
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const toggleGroup = useCallback((client: string) => {
+    try {
+      LayoutAnimation.configureNext(LayoutAnimation.create(200, LayoutAnimation.Types.easeInEaseOut, LayoutAnimation.Properties.opacity));
+    } catch {
+      /* animation is optional */
+    }
+    setCollapsed((prev) => {
+      const next = { ...prev };
+      if (next[client]) delete next[client];
+      else next[client] = true;
+      setItem(COLLAPSED_KEY, JSON.stringify(next)).catch(() => undefined);
+      return next;
+    });
+  }, []);
+  // A search shows every match, even inside closed groups
+  const searching = q.trim().length > 0;
 
   const threads = useMemo(
     () => (inbox.data ? buildThreads(inbox.data.topics || [], inbox.data.messages || [], reqs.data?.rows || [], trips.data || []) : []),
@@ -134,24 +182,55 @@ export default function Inbox() {
               <EmptyState text="Nothing here yet" />
             )
           ) : (
-            groups.map((g, gi) => (
-              <View key={g.client} style={{ gap: 6 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 }}>
-                  <View style={{ width: 24, height: 24, borderRadius: 8, backgroundColor: p.surface2, alignItems: "center", justifyContent: "center" }}>
-                    <Text style={{ fontFamily: F.body700, fontSize: 10, color: p.sky }}>{g.client.startsWith("General") ? "OA" : initialsOf(g.client)}</Text>
-                  </View>
-                  <Text style={{ flex: 1, fontFamily: F.body700, fontSize: 12, letterSpacing: 0.7, textTransform: "uppercase", color: p.textMuted }} numberOfLines={1}>
-                    {g.client}
-                  </Text>
-                  <Text style={{ fontFamily: F.body500, fontSize: 11, color: p.textMuted }}>{g.rows.length === 1 ? "1 thread" : `${g.rows.length} threads`}</Text>
+            groups.map((g, gi) => {
+              const closed = Boolean(collapsed[g.client]) && !searching;
+              const unread = g.rows.reduce((n, t) => n + (t.unread || 0), 0);
+              const action = g.rows.filter(needsAction).length;
+              const label = g.rows.length === 1 ? "1 thread" : `${g.rows.length} threads`;
+              return (
+                <View key={g.client} style={{ gap: 6 }}>
+                  <Pressable
+                    onPress={() => toggleGroup(g.client)}
+                    disabled={searching}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: !closed }}
+                    accessibilityLabel={`${g.client}, ${label}${unread ? `, ${unread} unread` : ""}. ${closed ? "Tap to show the threads" : "Tap to hide the threads"}`}
+                    hitSlop={4}
+                    style={({ pressed }) => [
+                      { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4, paddingVertical: 6, minHeight: 40, borderRadius: 12 },
+                      pressed && { backgroundColor: p.surface2 }
+                    ]}
+                  >
+                    <View style={{ width: 24, height: 24, borderRadius: 8, backgroundColor: p.surface2, alignItems: "center", justifyContent: "center" }}>
+                      <Text style={{ fontFamily: F.body700, fontSize: 10, color: p.sky }}>{g.client.startsWith("General") ? "OA" : initialsOf(g.client)}</Text>
+                    </View>
+                    <Text style={{ flex: 1, fontFamily: F.body700, fontSize: 12, letterSpacing: 0.7, textTransform: "uppercase", color: p.textMuted }} numberOfLines={1}>
+                      {g.client}
+                    </Text>
+                    {closed && unread > 0 ? (
+                      <View style={{ minWidth: 20, height: 20, borderRadius: 10, backgroundColor: p.amber, alignItems: "center", justifyContent: "center", paddingHorizontal: 5 }}>
+                        <Text style={{ fontFamily: F.body700, fontSize: 11, color: p.onGold }}>{unread}</Text>
+                      </View>
+                    ) : closed && action > 0 ? (
+                      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: p.amber }} />
+                    ) : null}
+                    <Text style={{ fontFamily: F.body500, fontSize: 11, color: p.textMuted }}>{label}</Text>
+                    {!searching ? (
+                      <View style={{ transform: [{ rotate: closed ? "0deg" : "90deg" }] }}>
+                        <Icon name="chevron" size={14} color={p.textMuted} />
+                      </View>
+                    ) : null}
+                  </Pressable>
+                  {closed
+                    ? null
+                    : g.rows.map((t, i) => (
+                        <Rise key={t.key} index={gi + i}>
+                          <ThreadRow t={t} onPress={() => open(t)} />
+                        </Rise>
+                      ))}
                 </View>
-                {g.rows.map((t, i) => (
-                  <Rise key={t.key} index={gi + i}>
-                    <ThreadRow t={t} onPress={() => open(t)} />
-                  </Rise>
-                ))}
-              </View>
-            ))
+              );
+            })
           )}
         </>
       )}

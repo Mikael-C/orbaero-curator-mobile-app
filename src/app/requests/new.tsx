@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { BackHandler, KeyboardAvoidingView, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions, type ScrollViewInstance } from "react-native";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BackHandler, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions, type ScrollViewInstance } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -17,6 +17,7 @@ import { AddClientSheet, type CuratorClient } from "@/components/clients";
 import { Icon } from "@/components/icons";
 import { Rise, RouteArc, useMotion } from "@/components/motion";
 import { AirportSearchSheet } from "@/components/sheets";
+import { KeyboardSafeView, announceInputFocus, useKeepFocusedInputVisible } from "@/components/keyboard";
 import {
   Button,
   Chip,
@@ -72,6 +73,22 @@ interface Leg {
   time: string;
   flex: string;
 }
+/** Ground transport on one leg: the Curator says which transfer is needed and where (the desk no longer guesses). */
+type GroundKind = "none" | "pickup" | "dropoff" | "both";
+interface GroundLeg {
+  kind: GroundKind;
+  pickup: string;
+  dropoff: string;
+}
+const noGround = (): GroundLeg => ({ kind: "none", pickup: "", dropoff: "" });
+const GROUND_KINDS: { value: GroundKind; label: string }[] = [
+  { value: "none", label: "None" },
+  { value: "pickup", label: "Pick-up" },
+  { value: "dropoff", label: "Drop-off" },
+  { value: "both", label: "Both" }
+];
+const needsPickup = (k: GroundKind) => k === "pickup" || k === "both";
+const needsDropoff = (k: GroundKind) => k === "dropoff" || k === "both";
 interface Option {
   category: Category;
   exact: boolean;
@@ -91,6 +108,7 @@ interface Draft {
   weapons: boolean;
   weaponDetails: { type: string; count: number; permit: string };
   services: string[];
+  ground: GroundLeg[];
   markup: number;
   note: string;
 }
@@ -110,6 +128,7 @@ const blank = (): Draft => ({
   weapons: false,
   weaponDetails: { type: "", count: 1, permit: "" },
   services: [],
+  ground: [],
   markup: 8,
   note: ""
 });
@@ -122,6 +141,15 @@ export default function NewRequest() {
   const params = useLocalSearchParams<Record<string, string>>();
   const { me, refreshMe } = useAuth();
   const scrollRef = useRef<ScrollViewInstance>(null);
+  const { ensureVisible, scrollProps } = useKeepFocusedInputVisible(scrollRef);
+  const [kb, setKb] = useState(0);
+  const onKeyboardInset = useCallback(
+    (inset: number) => {
+      setKb(inset);
+      if (inset > 0) ensureVisible(80);
+    },
+    [ensureVisible]
+  );
   const [step, setStep] = useState(1);
   const [d, setD] = useState<Draft>(() => fromParams(params));
   const [restored, setRestored] = useState(false);
@@ -134,6 +162,15 @@ export default function NewRequest() {
   const [sending, setSending] = useState(false);
   const [needTokens, setNeedTokens] = useState(false);
   const set = (patch: Partial<Draft>) => setD((x) => ({ ...x, ...patch }));
+  // Drafts saved before per-leg ground transport have no list: every leg starts as "None"
+  const groundAt = (i: number): GroundLeg => (Array.isArray(d.ground) && d.ground[i]) || noGround();
+  const setGround = (i: number, patch: Partial<GroundLeg>) =>
+    setD((x) => {
+      const list = Array.isArray(x.ground) ? [...x.ground] : [];
+      while (list.length <= i) list.push(noGround());
+      list[i] = { ...list[i], ...patch };
+      return { ...x, ground: list };
+    });
 
   // Clients, and a draft kept from last time (only when not opened with details)
   const loadClients = async (selectId?: string) => {
@@ -187,6 +224,14 @@ export default function NewRequest() {
     }
     if (s === 3) {
       if (d.weapons && !d.weaponDetails.type.trim()) return "Add the weapon type, or switch Weapons off.";
+      if (d.services.includes("Ground transport")) {
+        if (!flightLegs.some((_, i) => groundAt(i).kind !== "none")) return "Ground transport: choose a pick-up or drop-off on at least one leg, or switch it off.";
+        for (let i = 0; i < flightLegs.length; i++) {
+          const g = groundAt(i);
+          if (needsPickup(g.kind) && !g.pickup.trim()) return `Ground transport, leg ${i + 1}: add the pick-up location.`;
+          if (needsDropoff(g.kind) && !g.dropoff.trim()) return `Ground transport, leg ${i + 1}: add the drop-off location.`;
+        }
+      }
     }
     if (s === 4 && (d.markup < 0 || d.markup > CURATOR_RATE_CAP)) return `Your mark-up can be at most ${CURATOR_RATE_CAP} %.`;
     return null;
@@ -250,7 +295,20 @@ export default function NewRequest() {
       weapons: d.weapons ? [{ type: d.weaponDetails.type.trim(), count: Math.max(1, d.weaponDetails.count), permit: d.weaponDetails.permit.trim(), legs: legIdx }] : [],
       ground: {
         enabled: groundOn,
-        legs: flightLegs.map((_, i) => ({ selected: groundOn, arrival: { enabled: true, location: "", vehicle: "Sedan" }, departure: { enabled: false, location: "", vehicle: "SUV" }, leg: i + 1, passengers: d.passengers, special: "" })),
+        // Only the legs where the Curator chose a transfer; pick-up = to the departure airport, drop-off = on arrival
+        legs: groundOn
+          ? flightLegs
+              .map((_, i) => ({ g: groundAt(i), i }))
+              .filter(({ g }) => g.kind !== "none")
+              .map(({ g, i }) => ({
+                selected: true,
+                leg: i + 1,
+                arrival: { enabled: needsDropoff(g.kind), location: needsDropoff(g.kind) ? g.dropoff.trim() : "", vehicle: "Sedan" },
+                departure: { enabled: needsPickup(g.kind), location: needsPickup(g.kind) ? g.pickup.trim() : "", vehicle: "Sedan" },
+                passengers: d.passengers,
+                special: ""
+              }))
+          : [],
         extra: []
       },
       helicopter: {
@@ -618,7 +676,42 @@ export default function NewRequest() {
           return <Chip key={sv} label={sv} on={on} onPress={() => set({ services: on ? d.services.filter((x) => x !== sv) : [...d.services, sv] })} />;
         })}
       </View>
-      {d.services.length ? <Mu>Services carry no Curator mark-up. Add pick-up addresses or wishes in the note on the last step.</Mu> : null}
+      {d.services.includes("Ground transport") ? (
+        <Rise>
+          <View style={{ gap: 10 }}>
+            <Text style={[TY.section, { color: p.text, marginTop: 4 }]}>Ground transport</Text>
+            <Mu>For each leg, choose what the client needs and add where.</Mu>
+            {flightLegs.map((l, i) => {
+              const g = groundAt(i);
+              return (
+                <View key={i} style={{ borderRadius: 18, backgroundColor: p.surface, padding: 14, gap: 10 }}>
+                  <Text style={{ fontFamily: F.body700, fontSize: 14, color: p.text }}>{`Leg ${i + 1} · ${l.from || "—"} → ${l.to || "—"}`}</Text>
+                  <SegmentedControl options={GROUND_KINDS} value={g.kind} onChange={(v) => setGround(i, { kind: v })} soft style={{ backgroundColor: p.background }} />
+                  {needsPickup(g.kind) ? (
+                    <Field
+                      label={`Pick-up · to ${l.from || "the departure airport"}`}
+                      value={g.pickup}
+                      onChangeText={(v) => setGround(i, { pickup: v })}
+                      placeholder="Hotel or address"
+                      style={{ marginBottom: needsDropoff(g.kind) ? 4 : 0 }}
+                    />
+                  ) : null}
+                  {needsDropoff(g.kind) ? (
+                    <Field
+                      label={`Drop-off · on arrival at ${l.to || "the destination"}`}
+                      value={g.dropoff}
+                      onChangeText={(v) => setGround(i, { dropoff: v })}
+                      placeholder="Hotel or address"
+                      style={{ marginBottom: 0 }}
+                    />
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        </Rise>
+      ) : null}
+      {d.services.length ? <Mu>Services carry no Curator mark-up. Add any other wishes in the note on the last step.</Mu> : null}
     </View>
   );
 
@@ -675,6 +768,7 @@ export default function NewRequest() {
           onChangeText={(v) => set({ note: v })}
           placeholder="Note to the desk"
           placeholderTextColor={p.textMuted}
+          onFocus={announceInputFocus}
           multiline
           accessibilityLabel="Note to the desk"
           style={{ flex: 1, minHeight: 44, maxHeight: 140, paddingTop: 14, paddingBottom: 10, fontFamily: F.body500, fontSize: 14, color: p.text }}
@@ -696,8 +790,14 @@ export default function NewRequest() {
   const blocked = Boolean(me && !me.agreementSigned);
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: p.background }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-      <ScrollView ref={scrollRef} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingTop: insets.top + 12, paddingHorizontal: 20, paddingBottom: 130 + insets.bottom, gap: 16 }}>
+    <KeyboardSafeView style={{ flex: 1, backgroundColor: p.background }} onInset={onKeyboardInset}>
+      <ScrollView
+        ref={scrollRef}
+        {...scrollProps}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingTop: insets.top + 12, paddingHorizontal: 20, paddingBottom: kb > 0 ? 32 : 130 + insets.bottom, gap: 16 }}
+      >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
           <IconButton icon="close" label="Close" onPress={close} />
           <View style={{ flex: 1 }}>
@@ -736,30 +836,33 @@ export default function NewRequest() {
         <Rise key={step}>{stepView}</Rise>
       </ScrollView>
 
+      {/* The step buttons step aside while the keyboard is open, so they never sit on the field being typed in */}
+      {kb > 0 ? null : (
       <LinearGradient
-        pointerEvents="box-none"
-        colors={[alpha(p.background, 0), p.background]}
-        locations={[0, 0.3]}
-        style={{ position: "absolute", left: 0, right: 0, bottom: 0, paddingTop: 14, paddingHorizontal: 20, paddingBottom: 14 + insets.bottom, flexDirection: "row", gap: 10 }}
-      >
-        {step > 1 ? (
-          <Pressable
-            onPress={() => go(step - 1)}
-            accessibilityRole="button"
-            accessibilityLabel="Back"
-            style={{ width: 56, height: 56, borderRadius: 20, borderWidth: 1, borderColor: alpha(p.text, 0.12), backgroundColor: p.surface, alignItems: "center", justifyContent: "center" }}
-          >
-            <Icon name="back" size={20} color={p.text} strokeWidth={2.2} />
-          </Pressable>
-        ) : null}
-        {step < 4 ? (
-          <GradientButton title="Continue" icon="arrow" onPress={() => go(step + 1)} style={{ flex: 1 }} />
-        ) : blocked ? (
-          <GradientButton title="Sign the agreement first" onPress={() => router.push("/profile?tab=documents")} style={{ flex: 1 }} />
-        ) : (
-          <GradientButton title={sending ? "Sending…" : `Send request · ${plural(tokenCost, "token")}`} icon="plane" glow onPress={submit} disabled={sending} busy={sending} style={{ flex: 1 }} />
-        )}
-      </LinearGradient>
+          pointerEvents="box-none"
+          colors={[alpha(p.background, 0), p.background]}
+          locations={[0, 0.3]}
+          style={{ position: "absolute", left: 0, right: 0, bottom: 0, paddingTop: 14, paddingHorizontal: 20, paddingBottom: 14 + insets.bottom, flexDirection: "row", gap: 10 }}
+        >
+          {step > 1 ? (
+            <Pressable
+              onPress={() => go(step - 1)}
+              accessibilityRole="button"
+              accessibilityLabel="Back"
+              style={{ width: 56, height: 56, borderRadius: 20, borderWidth: 1, borderColor: alpha(p.text, 0.12), backgroundColor: p.surface, alignItems: "center", justifyContent: "center" }}
+            >
+              <Icon name="back" size={20} color={p.text} strokeWidth={2.2} />
+            </Pressable>
+          ) : null}
+          {step < 4 ? (
+            <GradientButton title="Continue" icon="arrow" onPress={() => go(step + 1)} style={{ flex: 1 }} />
+          ) : blocked ? (
+            <GradientButton title="Sign the agreement first" onPress={() => router.push("/profile?tab=documents")} style={{ flex: 1 }} />
+          ) : (
+            <GradientButton title={sending ? "Sending…" : `Send request · ${plural(tokenCost, "token")}`} icon="plane" glow onPress={submit} disabled={sending} busy={sending} style={{ flex: 1 }} />
+          )}
+        </LinearGradient>
+      )}
 
       <AirportSearchSheet
         visible={Boolean(airport)}
@@ -795,7 +898,7 @@ export default function NewRequest() {
           loadClients(id);
         }}
       />
-    </KeyboardAvoidingView>
+    </KeyboardSafeView>
   );
 }
 

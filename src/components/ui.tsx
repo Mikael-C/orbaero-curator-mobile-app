@@ -4,12 +4,11 @@
  * colours from the theme, so dark and light follow one setting. Every action is a button or a chip, never a
  * text link, and every tap target is at least 44 px.
  */
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   FlatList,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -20,10 +19,12 @@ import {
   TextInput,
   View,
   type KeyboardTypeOptions,
+  type ScrollViewInstance,
   type StyleProp,
   type TextStyle,
   type ViewStyle
 } from "react-native";
+import { KeyboardSafeView, announceInputFocus, useKeepFocusedInputVisible } from "./keyboard";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
@@ -143,10 +144,22 @@ export function Screen({
   const insets = useSafeAreaInsets();
   const bottom = tabs ? TAB_BAR_SPACE + insets.bottom + 8 : 32 + (footer ? 0 : insets.bottom);
   const pad: ViewStyle = padded ? { paddingHorizontal: 20, paddingTop: topInset ? insets.top + 14 : 16 } : topInset ? { paddingTop: insets.top } : {};
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const { ensureVisible, scrollProps } = useKeepFocusedInputVisible(scrollRef);
+  const [kb, setKb] = useState(0);
+  const onInset = useCallback(
+    (inset: number) => {
+      setKb(inset);
+      if (inset > 0) ensureVisible(80);
+    },
+    [ensureVisible]
+  );
   const body = scroll ? (
     <ScrollView
+      ref={scrollRef}
+      {...scrollProps}
       style={{ flex: 1 }}
-      contentContainerStyle={[pad, { paddingBottom: bottom }, gap !== undefined && { gap }]}
+      contentContainerStyle={[pad, { paddingBottom: kb > 0 ? 24 : bottom }, gap !== undefined && { gap }]}
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
       refreshControl={onRefresh ? <RefreshControl refreshing={Boolean(refreshing)} onRefresh={onRefresh} tintColor={p.gold} colors={[p.gold]} progressBackgroundColor={p.surface} /> : undefined}
@@ -157,13 +170,13 @@ export function Screen({
     <View style={[{ flex: 1 }, pad]}>{children}</View>
   );
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: p.background }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <KeyboardSafeView style={{ flex: 1, backgroundColor: p.background }} onInset={onInset}>
       {glow ? (
         <LinearGradient pointerEvents="none" colors={[p.glow, p.background]} start={{ x: 0.85, y: 0 }} end={{ x: 0.5, y: 0.55 }} style={StyleSheet.absoluteFill} />
       ) : null}
       {body}
-      {footer ? <View style={[st.footer, { paddingBottom: 12 + insets.bottom }]}>{footer}</View> : null}
-    </KeyboardAvoidingView>
+      {footer ? <View style={[st.footer, { paddingBottom: kb > 0 ? 12 : 12 + insets.bottom }]}>{footer}</View> : null}
+    </KeyboardSafeView>
   );
 }
 
@@ -845,6 +858,7 @@ export function SearchInput({ value, onChangeText, placeholder, autoFocus, style
         autoFocus={autoFocus}
         autoCorrect={false}
         autoCapitalize="none"
+        onFocus={announceInputFocus}
         accessibilityLabel={placeholder}
         style={{ flex: 1, minWidth: 0, fontFamily: F.body500, fontSize: gold ? 16 : 14, color: p.text, paddingVertical: 10 }}
       />
@@ -914,7 +928,10 @@ export function Field({
         secureTextEntry={secureTextEntry}
         autoCapitalize={autoCapitalize}
         editable={editable}
-        onFocus={() => setFocus(true)}
+        onFocus={() => {
+          setFocus(true);
+          announceInputFocus();
+        }}
         onBlur={() => {
           setFocus(false);
           onBlur?.();
@@ -1235,11 +1252,21 @@ export function Sheet({
   const { p } = useTheme();
   const st = stylesFor(p);
   const insets = useSafeAreaInsets();
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const { ensureVisible, scrollProps } = useKeepFocusedInputVisible(scrollRef);
+  const [kb, setKb] = useState(0);
+  const onInset = useCallback(
+    (inset: number) => {
+      setKb(inset);
+      if (inset > 0) ensureVisible(80);
+    },
+    [ensureVisible]
+  );
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose} statusBarTranslucent>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : Platform.OS === "android" ? "height" : undefined}>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
+      <KeyboardSafeView style={{ flex: 1 }} onInset={onInset}>
         <Pressable style={[st.backdrop, full && { flex: 0, height: insets.top + 40 }]} onPress={onClose} accessibilityLabel="Close" />
-        <View style={[st.sheet, { paddingBottom: 14 + insets.bottom }, full && { flex: 1, maxHeight: undefined }]}>
+        <View style={[st.sheet, { paddingBottom: kb > 0 ? 12 : 14 + insets.bottom, flexShrink: 1 }, full && { flex: 1, maxHeight: undefined }]}>
           <View style={st.grabber} />
           {!hideHeader ? (
             <View style={st.sheetHead}>
@@ -1248,7 +1275,7 @@ export function Sheet({
             </View>
           ) : null}
           {scroll ? (
-            <ScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 8 }} showsVerticalScrollIndicator={false}>
+            <ScrollView ref={scrollRef} {...scrollProps} keyboardShouldPersistTaps="handled" style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ paddingBottom: 8 }} showsVerticalScrollIndicator={false}>
               {children}
             </ScrollView>
           ) : (
@@ -1256,7 +1283,7 @@ export function Sheet({
           )}
           {footer ? <View style={{ paddingTop: 10 }}>{footer}</View> : null}
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardSafeView>
     </Modal>
   );
 }

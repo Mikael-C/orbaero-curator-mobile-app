@@ -49,7 +49,17 @@ interface RequestDetail {
     tripHref?: string;
     tripRef?: Ref;
   } | null;
-  documents?: { label: string; ref: Ref | null; bookingId: string; docType?: string; file?: "signed_upload" | "agreement" | "certificate"; at?: string }[];
+  documents?: {
+    label: string;
+    ref: Ref | null;
+    bookingId: string;
+    quoteId?: string;
+    tripToken?: string | null;
+    fileOwner?: string;
+    docType?: string;
+    file?: "signed_upload" | "agreement" | "certificate";
+    at?: string;
+  }[];
 }
 
 const appHref = (h?: string) => {
@@ -140,7 +150,7 @@ export default function RequestDetailScreen() {
           <View style={{ gap: 8 }}>
             {deal.quoteId ? <GradientButton title="Send sign link" compact onPress={() => router.push(`/quotes/${encodeURIComponent(deal.quoteId!)}`)} /> : null}
             <View style={{ flexDirection: "row", gap: 8 }}>
-              {deal.quoteId ? <Button title="Download PDF" variant="outline" icon="doc" onPress={() => openPortalDocument(`/agent/quotes/${encodeURIComponent(deal.quoteId!)}`, `Charter agreement ${refText(deal.agreementRef)}`)} style={{ flex: 1 }} /> : null}
+              {deal.quoteId ? <Button title="Open agreement" variant="outline" icon="doc" onPress={() => router.push(`/quotes/${encodeURIComponent(deal.quoteId!)}`)} style={{ flex: 1 }} /> : null}
               <Button title="Upload signed copy" variant="outline" icon="upload" onPress={() => setUploadOpen(true)} style={{ flex: 1 }} />
             </View>
           </View>
@@ -152,6 +162,16 @@ export default function RequestDetailScreen() {
       action: deal.quoteId ? <PillButton title="View signed copy" onPress={() => openCuratorFile(String(deal.quoteId), "signed_upload")} style={{ alignSelf: "flex-start" }} /> : null
     };
   })();
+
+  /* Documents open in the app: the quote and the agreement on the quote screen, stored files in the share sheet */
+  const openDocument = (d: NonNullable<RequestDetail["documents"]>[number]) => {
+    if (d.file) return openCuratorFile(d.fileOwner || d.bookingId, d.file);
+    if (d.tripToken) return router.push(`/trips/${encodeURIComponent(d.tripToken)}`);
+    const qid = d.quoteId || d.bookingId || deal?.quoteId;
+    if (qid) return router.push(`/quotes/${encodeURIComponent(qid)}`);
+    // Older server without a quote id on the document: the web document viewer
+    openPortalDocument(deal?.quoteId ? `/agent/quotes/${encodeURIComponent(deal.quoteId)}` : `/agent/requests/${encodeURIComponent(r.id)}`, d.label);
+  };
 
   const section = (title: string, children: React.ReactNode, index: number) => (
     <Rise index={index}>
@@ -301,9 +321,7 @@ export default function RequestDetailScreen() {
           r.documents.map((d, i) => (
             <Pressable
               key={`doc-${i}`}
-              onPress={() =>
-                d.file ? openCuratorFile(d.bookingId, d.file) : openPortalDocument(deal?.quoteId ? `/agent/quotes/${encodeURIComponent(deal.quoteId)}` : `/agent/requests/${encodeURIComponent(r.id)}`, d.label)
-              }
+              onPress={() => openDocument(d)}
               accessibilityRole="button"
               style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 10, borderTopWidth: i ? 1 : 0, borderTopColor: p.border }}
             >
