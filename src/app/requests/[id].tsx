@@ -37,6 +37,9 @@ interface RequestDetail {
   tokensUsed: number;
   threadKey?: string;
   options?: { category?: string; categoryLabel?: string; categoryRule?: string; model?: string }[];
+  /** Every option the Curator asked for (A–D) as the server sends them */
+  optionCategories?: { key?: string; label?: string; categoryRule?: string; model?: string }[];
+  optionsWanted?: number;
   quotes: { ref: Ref; href: string; price: number; currency: string; at: string; booked: boolean; validUntil?: string }[];
   deal?: {
     state: "quoted" | "confirmed" | "agreement_sent" | "signed_uploaded" | "booked";
@@ -114,7 +117,15 @@ export default function RequestDetailScreen() {
               : r.status === "declined"
                 ? { label: r.statusLabel || "Closed", kind: "locked" }
                 : { label: r.statusLabel || "Waiting for quote", kind: "waiting" };
-  const options = r.options && r.options.length ? r.options : r.legs[0]?.aircraft ? [r.legs[0].aircraft] : [];
+  // Every option requested (A, B, C…), at every stage of the trip; the first leg's aircraft only for older requests
+  const options =
+    r.options && r.options.length
+      ? r.options
+      : r.optionCategories && r.optionCategories.length
+        ? r.optionCategories.map((o) => ({ category: o.key, categoryLabel: o.label, categoryRule: o.categoryRule, model: o.model }))
+        : r.legs[0]?.aircraft
+          ? [r.legs[0].aircraft]
+          : [];
 
   const requestAgain = () =>
     router.push({

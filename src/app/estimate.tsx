@@ -136,7 +136,8 @@ export default function Estimate() {
     const route = multi
       ? used.map((l) => `${cityOf(ap(l, "from"), l.from)}–${cityOf(ap(l, "to"), l.to)}`).join(", ")
       : `${cityOf(ap(first, "from"), first.from)}–${cityOf(ap(first, "to"), first.to)}${trip === "return" ? " return" : ""}`;
-    return `${route}${pax ? `, ${pax} pax` : ""}, ${chosen.label.toLowerCase()} about $${usd(chosen.estimate ?? chosen.low)} (estimate, not a quote). Shall I get you a firm offer?`;
+    const price = chosen.high > chosen.low ? `between $${usd(chosen.low)} and $${usd(chosen.high)}` : `about $${usd(chosen.estimate ?? chosen.low)}`;
+    return `${route}${pax ? `, ${pax} pax` : ""}, ${chosen.label.toLowerCase()} ${price} (estimate, not a quote). Shall I get you a firm offer?`;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chosen, routeKey, trip, pax]);
 
@@ -231,7 +232,13 @@ export default function Estimate() {
           </Mu>
         ) : (
           <View>
-            <T style={{ fontSize: 28, fontWeight: "700" }}>{chosen.estimate !== undefined ? `$ ${usd(chosen.estimate)}` : `$ ${usd(chosen.low)} – ${usd(chosen.high)}`}</T>
+            {/* Always the range; the most likely figure under it */}
+            <T style={{ fontSize: 28, fontWeight: "700" }}>
+              {chosen.low !== undefined && chosen.high !== undefined && chosen.high > chosen.low
+                ? `$ ${usd(chosen.low)} – ${usd(chosen.high)}`
+                : `$ ${usd(chosen.estimate ?? chosen.low)}`}
+            </T>
+            {chosen.estimate !== undefined && chosen.high > chosen.low ? <Mu>Most likely about $ {usd(chosen.estimate)}</Mu> : null}
             <Mu>
               {[
                 chosen.label,
@@ -248,7 +255,7 @@ export default function Estimate() {
             {chosen.estimate !== undefined && chosen.publicRate !== undefined ? <Row label={<Mu>Public market rate</Mu>} value={`$ ${usd(chosen.publicRate || 0)}`} /> : null}
             <Mu style={{ marginTop: 8 }}>
               An estimate from public market data, not a quote. Your own mark-up is added when the desk quotes. Valid for orientation only.
-              {placeholders ? " Shown as a range until the rate table is filled in Settings." : ""}
+              {placeholders ? " Indicative range from market rates until the desk fills in its rate table." : ""}
             </Mu>
             {dateProblemIdx !== -1 ? <Notice tone="bad" style={{ marginTop: 8 }}>{legDateError(dateProblemIdx) || ""}</Notice> : null}
             <Actions style={{ marginTop: 12 }}>

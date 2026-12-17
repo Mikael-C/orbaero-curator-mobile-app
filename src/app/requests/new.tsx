@@ -273,8 +273,6 @@ export default function NewRequest() {
 
   const payload = () => {
     const legIdx = flightLegs.map((_, i) => i);
-    const ruleLines = d.options.map((o, i) => `Option ${"ABCD"[i]}: ${o.category}${o.exact ? " only" : " or larger"}${o.model.trim() ? ` · preferred ${o.model.trim()}` : ""}`);
-    const flexLines = flightLegs.map((l, i) => (l.flex && l.flex !== "Fixed" ? `Leg ${i + 1} flexibility: ${l.flex}` : "")).filter(Boolean);
     const groundOn = d.services.includes("Ground transport");
     const heliOn = d.services.includes("Helicopter transfer");
     const A = d.options[0];
@@ -320,8 +318,9 @@ export default function NewRequest() {
       deicing: d.services.includes("De-icing"),
       meetAssist: d.services.includes("Meet and assist"),
       services: d.services,
-      // The category rule is also written into the note so the desk sees it before the request view shows it
-      notes: [d.note.trim(), ...ruleLines, ...flexLines].filter(Boolean).join("\n"),
+      // Only what the Curator wrote: the options (category, "or larger"/"only", model) and each leg's flexibility
+      // go to the desk as their own fields and show in the request's Category and Leg rows
+      notes: d.note.trim(),
       marginPct: d.markup,
       optionsWanted: d.options.length,
       optionCategories: d.options.length > 1 ? d.options.map((o) => BACKEND_CATEGORY(o.category)) : []
@@ -1037,7 +1036,16 @@ function EstimateCard({ draft: d, flightLegs, bagTotal }: { draft: Draft; flight
       </View>
       {d.options.map((o, i) => {
         const r = rows?.[i];
-        const text = r && r.low !== null ? (r.high !== null && r.high !== r.low ? `${money(r.low, r.currency)}–${money(r.high, r.currency).replace(/^[^\d]+/, "")}` : money(r.low, r.currency)) : "[RANGE]";
+        const text =
+          r && r.low !== null
+            ? r.high !== null && r.high !== r.low
+              ? `${money(r.low, r.currency)}–${money(r.high, r.currency).replace(/^[^\d]+/, "")}`
+              : money(r.low, r.currency)
+            : loading
+              ? "…"
+              : flightLegs[0]?.from && flightLegs[0]?.to
+                ? "Priced by the desk"
+                : "Pick the airports";
         return (
           <View key={i} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <View style={{ width: 26, height: 26, borderRadius: 8, backgroundColor: p.surface2, alignItems: "center", justifyContent: "center" }}>
@@ -1048,7 +1056,10 @@ function EstimateCard({ draft: d, flightLegs, bagTotal }: { draft: Draft; flight
           </View>
         );
       })}
-      <Text style={{ fontFamily: F.body500, fontSize: 11, color: p.textMuted, borderTopWidth: 1, borderTopColor: p.border, paddingTop: 8 }}>Based on {basis}</Text>
+      <Text style={{ fontFamily: F.body500, fontSize: 11, color: p.textMuted, borderTopWidth: 1, borderTopColor: p.border, paddingTop: 8 }}>
+        Based on {basis}
+        {rows?.some((x) => x?.indicative) ? " · indicative range from market rates" : ""}
+      </Text>
     </View>
   );
 }

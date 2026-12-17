@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 import { useTheme } from "@/theme/ThemeProvider";
 import { F } from "@/theme/typography";
 import { Button, Field, GradientButton, Label, Mu, Notice, SegmentedControl, Sheet, StatusChip, T, initialsOf, toast } from "./ui";
-import { NameFields } from "./fields";
+import { NameFields, PhoneField } from "./fields";
 
 export interface CuratorClient {
   id: string;
@@ -45,6 +45,11 @@ export function AddClientSheet({ visible, onClose, onSaved }: { visible: boolean
   }, [visible]);
   const set = (k: keyof typeof form, v: string) => setForm((f) => ({ ...f, [k]: v }));
   const save = async () => {
+    const wa = form.whatsapp.trim();
+    if (wa && !wa.startsWith("+")) {
+      setError("Choose the country code for the WhatsApp number.");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -107,7 +112,7 @@ export function AddClientSheet({ visible, onClose, onSaved }: { visible: boolean
           {type === "company" ? <Label>Authorised owner</Label> : null}
           <NameFields value={form.ownerName} onChange={(full) => set("ownerName", full)} />
           <Field label="Email" value={form.email} onChangeText={(v) => set("email", v)} keyboardType="email-address" autoCapitalize="none" />
-          <Field label="WhatsApp" value={form.whatsapp} onChangeText={(v) => set("whatsapp", v)} keyboardType="phone-pad" placeholder="+234…" />
+          <PhoneField label="WhatsApp" value={form.whatsapp} onChange={(v) => set("whatsapp", v)} />
           <Label>Assistant (optional)</Label>
           <NameFields value={form.assistantName} onChange={(full) => set("assistantName", full)} required={false} />
           <Field label="Assistant email (optional)" value={form.assistantEmail} onChangeText={(v) => set("assistantEmail", v)} keyboardType="email-address" autoCapitalize="none" />

@@ -1,7 +1,8 @@
 /** Form fields shared by several screens: names in three parts, nationality, airport search. */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
-import { Field, Label, Mu, Sheet, T, s } from "./ui";
+import { Field, Label, Mu, Select, Sheet, T, s } from "./ui";
+import { DIAL_CODES, joinPhone, splitPhone } from "@/lib/dialCodes";
 import { C } from "./theme";
 import { joinName, splitFullName, type NameParts } from "@/lib/format";
 import { NATIONALITIES, searchNationalities } from "@/lib/nationalities";
@@ -9,6 +10,59 @@ import { airportByIcao, airportLabel, loadAirportDirectory, type Airport } from 
 import { useTheme } from "@/theme/ThemeProvider";
 import { Icon } from "./icons";
 import { AirportSearchSheet } from "./sheets";
+
+/**
+ * Phone number with its country calling code: the code is picked from every country (searchable, nothing chosen
+ * by default) and the number typed beside it. onChange gives the stored form "+41 79 123 45 67".
+ */
+const DIAL_OPTIONS = DIAL_CODES.map((d) => ({ value: d.iso, label: `+${d.dial} ${d.iso}`, sub: d.country }));
+export function PhoneField({ label, value, onChange }: { label: string; value: string; onChange: (full: string) => void }) {
+  const [iso, setIso] = useState(() => splitPhone(value).iso);
+  const [num, setNum] = useState(() => splitPhone(value).number);
+  const last = useRef(value);
+  useEffect(() => {
+    if (value !== last.current) {
+      last.current = value;
+      const p = splitPhone(value);
+      setIso(p.iso);
+      setNum(p.number);
+    }
+  }, [value]);
+  const push = (nextIso: string, nextNum: string) => {
+    const full = joinPhone(nextIso, nextNum);
+    last.current = full;
+    onChange(full);
+  };
+  return (
+    <View style={{ marginBottom: 12 }}>
+      <Label>{label}</Label>
+      <View style={{ flexDirection: "row", gap: 8, alignItems: "flex-start" }}>
+        <Select
+          value={iso}
+          options={DIAL_OPTIONS}
+          placeholder="Code"
+          searchable
+          onChange={(v) => {
+            setIso(v);
+            push(v, num);
+          }}
+          style={{ width: 118, marginBottom: 0 }}
+        />
+        <Field
+          value={num}
+          onChangeText={(v) => {
+            setNum(v);
+            push(iso, v);
+          }}
+          keyboardType="phone-pad"
+          placeholder="Phone number"
+          style={{ flex: 1, marginBottom: 0 }}
+        />
+      </View>
+      {num.trim() && !iso && !num.trim().startsWith("+") ? <Mu style={{ marginTop: 6 }}>Choose the country code.</Mu> : null}
+    </View>
+  );
+}
 
 /** First, middle (optional) and last name, joined into one full name (the web portal's NameFields) */
 export function NameFields({

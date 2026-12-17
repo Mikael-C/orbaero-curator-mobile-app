@@ -354,6 +354,26 @@ export function openPortalDocument(path: string, title: string) {
   router.push({ pathname: "/web", params: { path, title } });
 }
 
+/**
+ * A client document (quotation, charter agreement, invoice, flight brief) exactly as the web portal makes it:
+ * the portal's document page for phones opens in the app; share: true makes the PDF and opens the share sheet.
+ */
+export type ClientDocType = "quotation" | "charter_agreement" | "invoice" | "flight_brief";
+export function openDocumentPage(
+  bookingId: string,
+  docType: ClientDocType,
+  title: string,
+  opts: { share?: boolean; invoice?: { number: string; amount: number } } = {}
+) {
+  const q = new URLSearchParams({ type: docType });
+  if (opts.share) q.set("share", "1");
+  if (opts.invoice && opts.invoice.number) {
+    q.set("inv", opts.invoice.number);
+    q.set("amt", String(opts.invoice.amount || 0));
+  }
+  openPortalDocument(`/m/doc/${encodeURIComponent(bookingId)}?${q.toString()}`, title);
+}
+
 /* ───────────── charter agreement card ───────────── */
 
 export interface CuratorAgreement {

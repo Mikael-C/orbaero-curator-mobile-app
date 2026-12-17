@@ -1,10 +1,12 @@
 import React, { useState } from "react";
-import { Modal, Pressable, Share, Text, View } from "react-native";
+import { Modal, Platform, Pressable, Share, Text, View } from "react-native";
 import { router } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as WebBrowser from "expo-web-browser";
+import * as Clipboard from "expo-clipboard";
 import QRCode from "react-native-qrcode-svg";
+import { shareHtmlAsPdf } from "@/lib/files";
 import { useAuth } from "@/lib/auth";
 import { dayText, money } from "@/lib/format";
 import { landingUrl, loadPatron, type PatronData } from "@/lib/patron";
@@ -176,13 +178,64 @@ export default function Referral() {
 function CodeScreen({ visible, onClose, code, walletPassUrl }: { visible: boolean; onClose: () => void; code: string; walletPassUrl: string }) {
   const insets = useSafeAreaInsets();
   const url = landingUrl(code);
+  // Messages show inside this full-screen code view (toasts sit behind it, so the buttons seemed to do nothing)
+  const [note, setNote] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [busy, setBusy] = useState<"" | "share" | "wallet">("");
+  const qrRef = React.useRef<any>(null);
   const share = async () => {
-    if (!url) return toast("Your code is not issued yet. Ask the desk.", "error");
-    await Share.share({ message: `Reach the OrbAero Desk for a private flight: ${url}` });
+    if (!url) return setNote({ text: "Your code is not issued yet. Ask the desk.", bad: true });
+    setBusy("share");
+    setNote(null);
+    const message = `Reach the OrbAero Desk for a private flight: ${url}`;
+    try {
+      // Android shows the message, iOS also the link preview
+      await Share.share(Platform.OS === "ios" ? { message, url } : { message, title: "OrbAero" });
+    } catch {
+      try {
+        await Clipboard.setStringAsync(url);
+        setNote({ text: "Sharing is not available here, so the link was copied. Paste it into a message." });
+      } catch {
+        setNote({ text: `Share this link: ${url}`, bad: true });
+      }
+    } finally {
+      setBusy("");
+    }
   };
+  // Apple / Google Wallet need OrbAero's pass certificate (walletPassUrl from the server). Until it is set up, the
+  // card is saved as a PDF with the code, ready for Files, Photos or print.
   const wallet = async () => {
-    if (walletPassUrl) await WebBrowser.openBrowserAsync(walletPassUrl);
-    else toast("The wallet card is being set up by OrbAero. Share the link meanwhile.", "error");
+    if (!url) return setNote({ text: "Your code is not issued yet. Ask the desk.", bad: true });
+    setBusy("wallet");
+    setNote(null);
+    try {
+      if (walletPassUrl) {
+        await WebBrowser.openBrowserAsync(walletPassUrl);
+        return;
+      }
+      const png: string = await new Promise((resolve) => {
+        try {
+          if (qrRef.current && typeof qrRef.current.toDataURL === "function") qrRef.current.toDataURL((d: string) => resolve(String(d || "")));
+          else resolve("");
+        } catch {
+          resolve("");
+        }
+      });
+      const esc = (v: string) => String(v).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] as string);
+      const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+        body{margin:0;font-family:-apple-system,Helvetica,Arial,sans-serif;background:#fff}
+        .card{width:340px;margin:40px auto;padding:28px;border-radius:24px;background:#F4F1EA;color:#1E2D44;text-align:center;border:1px solid #E4DCCB}
+        .brand{font-family:Georgia,serif;font-size:24px;letter-spacing:.02em}.h{font-family:Georgia,serif;font-size:22px;margin:18px 0}
+        img{width:220px;height:220px;background:#fff;padding:12px;border-radius:18px}.code{font-family:Menlo,monospace;font-size:16px;margin-top:14px;letter-spacing:.12em}
+        .u{font-size:11px;color:#5B6578;margin-top:8px;word-break:break-all}</style></head><body><div class="card">
+        <div class="brand">OrbAero</div><div class="h">Scan to reach the OrbAero Desk</div>
+        ${png ? `<img src="data:image/png;base64,${png}" alt="QR code"/>` : ""}
+        <div class="code">${esc(code)}</div><div class="u">${esc(url)}</div></div></body></html>`;
+      await shareHtmlAsPdf(html, `OrbAero card ${code}.pdf`);
+    } catch (err: any) {
+      setNote({ text: err?.message || "The card could not be saved.", bad: true });
+    } finally {
+      setBusy("");
+    }
   };
   return (
     <Modal visible={visible} animationType="fade" onRequestClose={onClose} statusBarTranslucent>
@@ -202,7 +255,7 @@ function CodeScreen({ visible, onClose, code, walletPassUrl }: { visible: boolea
         <View style={{ marginTop: 30, width: 260, height: 260, padding: 16, borderRadius: 28, backgroundColor: "#FFFFFF", shadowColor: brand.navy, shadowOpacity: 0.18, shadowRadius: 25, shadowOffset: { width: 0, height: 20 }, elevation: 8, alignItems: "center", justifyContent: "center" }}>
           {url ? (
             <>
-              <QRCode value={url} size={228} color={brand.navy} backgroundColor="#FFFFFF" ecl="H" />
+              <QRCode value={url} size={228} color={brand.navy} backgroundColor="#FFFFFF" ecl="H" getRef={(r: any) => (qrRef.current = r)} />
               <View style={{ position: "absolute", width: 52, height: 52, borderRadius: 14, backgroundColor: brand.navy, alignItems: "center", justifyContent: "center" }}>
                 <LogoMark size={34} on="navy" />
               </View>
@@ -211,17 +264,28 @@ function CodeScreen({ visible, onClose, code, walletPassUrl }: { visible: boolea
             <Text style={{ fontFamily: F.body500, fontSize: 13, color: "#7A6A45", textAlign: "center" }}>Your code is being issued by the desk.</Text>
           )}
         </View>
-        {url ? (
-          <Pressable onPress={() => WebBrowser.openBrowserAsync(url)} accessibilityRole="button" style={{ marginTop: 18, minHeight: 40, paddingHorizontal: 16, borderRadius: 14, backgroundColor: "#E4DCCB", justifyContent: "center" }}>
-            <Text style={{ fontFamily: F.body700, fontSize: 13, color: brand.navy }}>Preview the page they land on ›</Text>
-          </Pressable>
+        {code ? <Text style={{ marginTop: 16, fontFamily: F.body700, fontSize: 15, letterSpacing: 2, color: brand.navy }}>{code}</Text> : null}
+        {note ? (
+          <Text accessibilityRole="alert" style={{ marginTop: 14, fontFamily: F.body500, fontSize: 13, textAlign: "center", color: note.bad ? "#B42318" : "#3F6B4E" }}>
+            {note.text}
+          </Text>
         ) : null}
         <View style={{ marginTop: "auto", alignSelf: "stretch", flexDirection: "row", gap: 10 }}>
-          <Pressable onPress={share} accessibilityRole="button" style={{ flex: 1, minHeight: 52, borderRadius: 16, backgroundColor: brand.navy, alignItems: "center", justifyContent: "center" }}>
-            <Text style={{ fontFamily: F.body700, fontSize: 14, color: brand.paper }}>Share link</Text>
+          <Pressable
+            onPress={share}
+            disabled={busy !== ""}
+            accessibilityRole="button"
+            style={({ pressed }) => ({ flex: 1, minHeight: 52, borderRadius: 16, backgroundColor: brand.navy, alignItems: "center", justifyContent: "center", opacity: pressed || busy === "share" ? 0.7 : 1 })}
+          >
+            <Text style={{ fontFamily: F.body700, fontSize: 14, color: brand.paper }}>{busy === "share" ? "Opening…" : "Share link"}</Text>
           </Pressable>
-          <Pressable onPress={wallet} accessibilityRole="button" style={{ flex: 1, minHeight: 52, borderRadius: 16, borderWidth: 1.5, borderColor: brand.navy, alignItems: "center", justifyContent: "center" }}>
-            <Text style={{ fontFamily: F.body700, fontSize: 14, color: brand.navy }}>Add to Wallet</Text>
+          <Pressable
+            onPress={wallet}
+            disabled={busy !== ""}
+            accessibilityRole="button"
+            style={({ pressed }) => ({ flex: 1, minHeight: 52, borderRadius: 16, borderWidth: 1.5, borderColor: brand.navy, alignItems: "center", justifyContent: "center", opacity: pressed || busy === "wallet" ? 0.7 : 1 })}
+          >
+            <Text style={{ fontFamily: F.body700, fontSize: 14, color: brand.navy }}>{busy === "wallet" ? "Preparing…" : walletPassUrl ? "Add to Wallet" : "Save card"}</Text>
           </Pressable>
         </View>
       </View>

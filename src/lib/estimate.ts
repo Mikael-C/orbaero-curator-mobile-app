@@ -23,6 +23,8 @@ export interface OptionEstimate {
   low: number | null;
   high: number | null;
   currency: string;
+  /** From the standard market table (the desk's own rate table is not filled in yet) */
+  indicative?: boolean;
 }
 export interface EstimateProvider {
   estimate(input: EstimateInput): Promise<OptionEstimate[] | null>;
@@ -64,11 +66,21 @@ export const backendEstimate: EstimateProvider = {
       options: JSON.stringify(input.options.map((o) => ({ category: o.key, rule: o.exact ? "exact" : "minimum" })))
     });
     const rows: any[] = Array.isArray(res?.data?.rows) ? res.data.rows : [];
-    if (!rows.length || res?.data?.placeholders) return null;
+    if (!rows.length) return null;
+    // Without the desk's rate table the server prices from the standard market table: still a range, marked indicative
+    const indicative = Boolean(res?.data?.placeholders);
+    // An "or larger" option with no row of its own (e.g. not enough seats in that category) takes the next larger one
+    const ORDER = ["light", "midsize", "super-midsize", "large", "ultra-long-range"];
+    const rowFor = (key: string, exact: boolean) => {
+      const own = rows.find((r) => r.key === key);
+      if (own || exact) return own;
+      const from = ORDER.indexOf(key);
+      return from === -1 ? undefined : ORDER.slice(from + 1).map((k) => rows.find((r) => r.key === k)).find(Boolean);
+    };
     const currency = String(res?.data?.currency || "USD");
     const k = 1 + (Number(input.markupPct) || 0) / 100;
     return input.options.map((o, i) => {
-      const row = rows.find((r) => r.key === o.key);
+      const row = rowFor(o.key, o.exact);
       // The flight carries the Curator's mark-up; pets, weapons and services (row.extras) do not
       const exLow = Number(row?.extras?.low) || 0;
       const exHigh = Number(row?.extras?.high) || 0;
@@ -80,7 +92,8 @@ export const backendEstimate: EstimateProvider = {
         label: `${o.category}${o.exact ? " only" : " or larger"}`,
         low: priced(low, exLow),
         high: priced(high, exHigh),
-        currency
+        currency,
+        indicative
       };
     });
   }

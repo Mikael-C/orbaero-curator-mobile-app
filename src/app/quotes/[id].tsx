@@ -5,11 +5,10 @@ import { Stack, router, useLocalSearchParams, type Href } from "expo-router";
 import { api } from "@/lib/api";
 import { emit } from "@/lib/events";
 import { DECLINE_REASONS, money, refText } from "@/lib/format";
-import { shareQuotePdf } from "@/lib/quotePdf";
 import { optionPhoto, optionSpecs, optionTitle, totalFlying, type OptionLeg, type QuoteData, type QuoteOption } from "@/lib/quoteTypes";
 import { useLoad } from "@/lib/useLoad";
 import { Actions, Button, Card, Field, H1, LinkText, LoadState, Mu, Notice, Pill, RefId, Row, Screen, Select, Sub, T, confirm, toast } from "@/components/ui";
-import { AgreementCard, BreakdownTable, MessageDeskLink, openPortalDocument } from "@/components/curator";
+import { AgreementCard, BreakdownTable, MessageDeskLink, openDocumentPage } from "@/components/curator";
 import { AircraftPhoto } from "@/components/AircraftPhoto";
 import { C } from "@/components/theme";
 import { F } from "@/theme/typography";
@@ -33,7 +32,6 @@ export default function QuoteDetail() {
   const [working, setWorking] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: "ok" | "err"; text: string; newRequest?: boolean } | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
-  const [pdfBusy, setPdfBusy] = useState(false);
 
   // Opening the quote reads the desk's messages about it, so the Requests count drops
   const readKey = useRef("");
@@ -152,7 +150,6 @@ export default function QuoteDetail() {
                 ? "Choose an option"
                 : "Sent · waiting for your client";
 
-  const pdfPath = `/agent/quotes/${encodeURIComponent(q.id)}`;
 
   return (
     <Screen refreshing={refreshing} onRefresh={onRefresh}>
@@ -257,24 +254,23 @@ export default function QuoteDetail() {
       ) : null}
 
       {q.agreement ? (
-        <AgreementCard quoteId={q.id} agreement={q.agreement} onOpenPdf={() => openPortalDocument(pdfPath, `Charter agreement ${q.agreement?.ref || ""}`)} onChanged={() => reload("silent")} />
+        <AgreementCard
+          quoteId={q.id}
+          agreement={q.agreement}
+          onOpenPdf={() => openDocumentPage(q.agreement?.bookingId || q.id, "charter_agreement", `Charter agreement ${q.agreement?.ref || ""}`.trim())}
+          onChanged={() => reload("silent")}
+        />
       ) : null}
 
       <Card>
         <Button
-          title={pdfBusy ? "Making the PDF…" : "Client PDF · share or save"}
+          title="Client PDF · share or save"
           icon="doc"
-          disabled={pdfBusy}
-          busy={pdfBusy}
-          onPress={async () => {
-            setPdfBusy(true);
-            try {
-              await shareQuotePdf(q);
-            } catch (err: any) {
-              toast(err?.message || "The PDF could not be made.", "error");
-            } finally {
-              setPdfBusy(false);
-            }
+          onPress={() => {
+            // The same document as the web portal: the charter agreement once the desk has sent it, else the quotation
+            const agreementOut = q.state.isLatest && (q.agreement || q.state.agreementSent);
+            if (agreementOut) openDocumentPage(q.agreement?.bookingId || q.id, "charter_agreement", `Charter agreement ${q.agreement?.ref || ""}`.trim(), { share: true });
+            else openDocumentPage(q.id, "quotation", `Quotation ${refText(q.ref) || ""}`.trim(), { share: true });
           }}
           full
           style={{ marginBottom: 4 }}

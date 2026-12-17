@@ -10,7 +10,7 @@ import { useLoad } from "@/lib/useLoad";
 import { useTheme } from "@/theme/ThemeProvider";
 import { alpha } from "@/theme/tokens";
 import { F, type as TY } from "@/theme/typography";
-import { openCuratorFile, openPortalDocument, type BreakdownRow } from "@/components/curator";
+import { openCuratorFile, openDocumentPage, openPortalDocument, type BreakdownRow } from "@/components/curator";
 import { Icon } from "@/components/icons";
 import { LiveDot, Rise } from "@/components/motion";
 import { ShareSheet, type ShareSpec } from "@/components/sheets";
@@ -179,6 +179,8 @@ export default function TripDetail() {
     if (d.file) return openCuratorFile(d.bookingId, d.file);
     // The quote and an agreement still to sign open on the quote screen in the app
     if (d.docType === "quotation" || d.docType === "charter_agreement") return router.push(`/quotes/${encodeURIComponent(d.bookingId)}`);
+    // Invoices and the flight brief: the same document as the web portal
+    if ((d.docType === "invoice" || d.docType === "flight_brief") && d.bookingId) return openDocumentPage(d.bookingId, d.docType, d.label);
     openPortalDocument(tripPath, d.label);
   };
 

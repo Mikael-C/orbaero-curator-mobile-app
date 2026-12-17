@@ -1,12 +1,13 @@
 import { useTheme } from "@/theme/ThemeProvider";
 import React, { useEffect, useState } from "react";
+import { shareDataUrl } from "@/lib/files";
 import { ActivityIndicator, View } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
 import { WebView } from "react-native-webview";
 import { api, currentAccessToken } from "@/lib/api";
 import { getWebUrl, webLink } from "@/lib/config";
-import { Button, Card, Mu, Screen, T } from "@/components/ui";
+import { Button, Card, Mu, Screen, T, toast } from "@/components/ui";
 import { C } from "@/components/theme";
 
 /**
@@ -23,6 +24,22 @@ const PORTAL_TOKEN_KEYS = ["orbaero_access_token", ["orb", "elo_access_token"].j
 export default function PortalPage() {
   useTheme();
   const { path, title } = useLocalSearchParams<{ path?: string; title?: string }>();
+  // A document page (/m/doc/…) sends its PDF here; it opens in the share sheet
+  const isDocPage = String(path || "").startsWith("/m/doc/");
+  const onMessage = async (e: { nativeEvent: { data: string } }) => {
+    let msg: any = null;
+    try {
+      msg = JSON.parse(String(e?.nativeEvent?.data || ""));
+    } catch {
+      return;
+    }
+    if (!msg || msg.type !== "pdf" || typeof msg.dataUri !== "string") return;
+    try {
+      await shareDataUrl(msg.dataUri, String(msg.fileName || "Orbelo_Document.pdf"));
+    } catch (err: any) {
+      toast(err?.message || "The PDF could not be shared.", "error");
+    }
+  };
   const [token, setToken] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const url = webLink(String(path || "/agent/overview"));
@@ -73,11 +90,12 @@ export default function PortalPage() {
           </View>
         )}
         originWhitelist={["*"]}
+        onMessage={onMessage}
         setSupportMultipleWindows={false}
         style={{ flex: 1 }}
       />
       <View style={{ padding: 10, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.white, flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <Mu style={{ flex: 1 }}>Tap PDF on the page to see the document.</Mu>
+        <Mu style={{ flex: 1 }}>{isDocPage ? "Share PDF sends the same document the web portal makes." : "Tap PDF on the page to see the document."}</Mu>
         <Button title="Open in browser" small onPress={() => WebBrowser.openBrowserAsync(url)} />
       </View>
     </View>

@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { dayText, todayIso } from "@/lib/format";
 import { useLoad } from "@/lib/useLoad";
 import { Actions, Button, Card, Checkbox, DateField, Field, H1, Label, LoadState, Mu, Notice, Pill, Row, Screen, Segmented, Select, Sheet, Sub, T, confirm, toast } from "@/components/ui";
-import { NameFields } from "@/components/fields";
+import { NameFields, PhoneField } from "@/components/fields";
 import { C } from "@/components/theme";
 
 interface Person {
@@ -352,8 +352,8 @@ function EditClientSheet({ visible, client, onClose, onSaved }: { visible: boole
       <Label>{f.type === "company" ? "Authorised owner" : "Name"}</Label>
       <NameFields value={f.ownerName} onChange={(full) => set("ownerName", full)} />
       <Field label="Email" value={f.email} onChangeText={(v) => set("email", v)} keyboardType="email-address" autoCapitalize="none" />
-      <Field label="WhatsApp" value={f.whatsapp} onChangeText={(v) => set("whatsapp", v)} keyboardType="phone-pad" />
-      <Field label="Other phone" value={f.phone} onChangeText={(v) => set("phone", v)} keyboardType="phone-pad" />
+      <PhoneField label="WhatsApp" value={f.whatsapp} onChange={(v) => set("whatsapp", v)} />
+      <PhoneField label="Other phone" value={f.phone} onChange={(v) => set("phone", v)} />
       <Label>Assistant</Label>
       <NameFields value={f.assistantName} onChange={(full) => set("assistantName", full)} required={false} />
       <Field label="Assistant email" value={f.assistantEmail} onChangeText={(v) => set("assistantEmail", v)} keyboardType="email-address" autoCapitalize="none" />
@@ -424,7 +424,7 @@ function PersonSheet({ client, person, onClose, onSaved }: { client: ClientCard;
       <NameFields value={f.name} onChange={(full) => set("name", full)} />
       <Select label="Role" value={f.role} onChange={(v) => set("role", v)} options={(roles.includes(f.role) ? roles : [...roles, f.role]).map((r) => ({ label: r, value: r }))} />
       <Field label="Email" value={f.email} onChangeText={(v) => set("email", v)} keyboardType="email-address" autoCapitalize="none" />
-      <Field label="Phone / WhatsApp" value={f.phone} onChangeText={(v) => set("phone", v)} keyboardType="phone-pad" />
+      <PhoneField label="Phone / WhatsApp" value={f.phone} onChange={(v) => set("phone", v)} />
       <Checkbox checked={f.canBook} onChange={(v) => set("canBook", v)} label="May request and book trips" />
       <Checkbox checked={f.canApprove} onChange={(v) => set("canApprove", v)} label="May approve quotes and sign" />
       <Checkbox checked={f.receivesDocuments} onChange={(v) => set("receivesDocuments", v)} label="Receives documents" />

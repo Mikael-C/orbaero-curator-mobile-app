@@ -5,8 +5,8 @@
 import { api } from "./api";
 import { webLink } from "./config";
 
-/** The scan landing page a Patron code opens (web page on the OrbAero site, /c/{referralCode}). */
-export const landingUrl = (code: string) => (code ? webLink(`/c/${encodeURIComponent(code)}`) : "");
+/** The scan landing page a Patron code opens: the web app's card scan page (/scan/{code}; /c/{code} forwards there). */
+export const landingUrl = (code: string) => (code ? webLink(`/scan/${encodeURIComponent(code)}`) : "");
 
 export interface Introduction {
   id: string;
